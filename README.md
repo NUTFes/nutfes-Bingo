@@ -26,7 +26,7 @@ productionは団体Cloudflare accountの`nutfes-bingo` Workerと、団体管理�
 
 ## 開発環境
 
-Node `26.2.0`、pnpm `11.2.2`、Docker Engine、miseを使用します。package managerはpnpmだけを使い、Vite buildとCloudflare開発runtimeはDocker内で実行します。ホストで`pnpm dev`や`pnpm build`を実行しないでください。
+Node `26.14.0`、pnpm `11.29.0`、Docker Engine、miseを使用します。package managerはpnpmだけを使い、Vite buildとCloudflare開発runtimeはDocker内で実行します。ホストで`pnpm dev`や`pnpm build`を実行しないでください。
 
 ```bash
 mise trust

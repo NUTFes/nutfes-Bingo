@@ -67,7 +67,7 @@ export async function sendReactionStamp(name: StampName) {
   );
 }
 
-export async function recordPublicReach(turnstileToken: string) {
+export async function recordPublicReach(eventId: string, turnstileToken: string) {
   if (
     turnstileToken.length === 0 ||
     turnstileToken.length > 2_048 ||
@@ -77,7 +77,7 @@ export async function recordPublicReach(turnstileToken: string) {
   }
   return postPublicAction(
     "/api/bingo/reach",
-    { clientId: getPublicClientId(), turnstileToken },
+    { clientId: getPublicClientId(), eventId, turnstileToken },
     "リーチ送信に失敗しました。",
   );
 }

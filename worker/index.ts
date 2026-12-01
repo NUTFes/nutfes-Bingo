@@ -4,6 +4,7 @@ import {
   assertPrizeImagePath,
   isClientId,
   isRecord,
+  parseEventId,
   parseOptionalText,
   parsePositiveInteger,
   parseRequiredText,
@@ -29,6 +30,7 @@ import {
 } from "./http";
 import { servePrizeImage, uploadPrizeImage } from "./images";
 import { ReactionHub } from "./reaction-hub";
+import { SCREEN_EXPIRATION_HEADER } from "./screen-socket-expiration";
 import { parseTurnstileToken, verifyTurnstileToken } from "./turnstile";
 
 export { GameState, ReactionHub };
@@ -55,8 +57,8 @@ const worker = {
         return await servePrizeImage(request, env, key);
       }
       if (url.pathname === "/screen" || url.pathname.startsWith("/screen/")) {
-        await requireScreen(request, env);
-        return await handleScreenRoute(request, env);
+        const { expiresAt } = await requireScreen(request, env);
+        return await handleScreenRoute(request, env, expiresAt);
       }
       if (url.pathname.startsWith("/admin")) {
         const identity = await requireAdmin(request, env);
@@ -71,7 +73,7 @@ const worker = {
         case "/api/bingo/state":
           return await handlePublicState(request, env, "state");
         case "/api/bingo/socket":
-          return await handleStateSocket(request, env, "public");
+          return await handleStateSocket(request, env);
         case "/api/bingo/reach":
           return await handlePublicReach(request, env);
         case "/api/bingo/stamps":
@@ -134,15 +136,15 @@ async function handleHealth(request: Request, env: Env): Promise<Response> {
   );
 }
 
-async function handleScreenRoute(request: Request, env: Env): Promise<Response> {
+async function handleScreenRoute(request: Request, env: Env, expiresAt: number): Promise<Response> {
   const pathname = new URL(request.url).pathname;
   switch (pathname) {
     case "/screen/api/state":
       return handlePublicState(request, env, "screen");
     case "/screen/api/socket":
-      return handleStateSocket(request, env, "screen");
+      return handleStateSocket(request, env, expiresAt);
     case "/screen/api/stamps/socket":
-      return handleStampSocket(request, env);
+      return handleStampSocket(request, env, expiresAt);
     default:
       if (pathname.startsWith("/screen/api/")) {
         throw new ApiError(404, "会場画面APIが見つかりません。");
@@ -186,26 +188,29 @@ function selectPublicView(state: BingoUnifiedState, view: "state" | "screen"): u
 async function handleStateSocket(
   request: Request,
   env: Env,
-  view: "public" | "screen",
+  screenExpiresAt?: number,
 ): Promise<Response> {
   assertWebSocketRequest(request);
-  const headers = internalWebSocketHeaders(request);
-  headers.set("X-Bingo-View", view);
+  const headers = internalWebSocketHeaders(request, screenExpiresAt);
+  headers.set("X-Bingo-View", screenExpiresAt === undefined ? "public" : "screen");
   return getGameState(env).fetch(new Request(request.url, { method: "GET", headers }));
 }
 
-async function handleStampSocket(request: Request, env: Env): Promise<Response> {
+async function handleStampSocket(request: Request, env: Env, expiresAt: number): Promise<Response> {
   assertWebSocketRequest(request);
   return env.REACTION_HUB.getByName("reactions").fetch(
     new Request(request.url, {
       method: "GET",
-      headers: internalWebSocketHeaders(request),
+      headers: internalWebSocketHeaders(request, expiresAt),
     }),
   );
 }
 
-function internalWebSocketHeaders(request: Request): Headers {
+function internalWebSocketHeaders(request: Request, screenExpiresAt?: number): Headers {
   const headers = new Headers({ Upgrade: "websocket" });
+  if (screenExpiresAt !== undefined) {
+    headers.set(SCREEN_EXPIRATION_HEADER, String(screenExpiresAt));
+  }
   const origin = request.headers.get("Origin");
   if (origin !== null) headers.set("Origin", origin);
   const protocol = request.headers.get("Sec-WebSocket-Protocol");
@@ -220,10 +225,11 @@ async function handlePublicReach(request: Request, env: Env): Promise<Response> 
   if (!isRecord(body) || !isClientId(body.clientId)) {
     throw new ApiError(400, "clientId が不正です。");
   }
+  const eventId = parseEventId(body.eventId);
   const turnstileToken = parseTurnstileToken(body.turnstileToken);
   await verifyTurnstileToken(request, env, turnstileToken);
   const clientHash = await sha256Hex(body.clientId.toLowerCase());
-  const count = await getGameState(env).recordPublicReach(clientHash);
+  const count = await getGameState(env).recordPublicReach(clientHash, eventId);
   return jsonResponse({ data: count }, { status: 200 }, { requestOrigin: origin });
 }
 

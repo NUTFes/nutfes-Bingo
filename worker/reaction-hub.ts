@@ -8,7 +8,12 @@ import {
   validationProblem,
 } from "./domain";
 import { capacityResponse } from "./http";
-import { expireScreenSockets, scheduleScreenSocketExpiration } from "./screen-socket-expiration";
+import {
+  expireScreenSockets,
+  isScreenSocketAuthorized,
+  readScreenSocketDeadline,
+  scheduleScreenSocketExpiration,
+} from "./screen-socket-expiration";
 
 type ReactionStateSqlRow = {
   day: string;
@@ -94,13 +99,19 @@ export class ReactionHub extends DurableObject<Env> {
     };
     const socketMessage: StampSocketMessage = { type: "stamp", stamp };
     const message = JSON.stringify(socketMessage);
-    for (const socket of this.ctx.getWebSockets("stamps")) safeSend(socket, message);
+    for (const socket of this.ctx.getWebSockets("stamps")) {
+      if (isScreenSocketAuthorized(socket)) safeSend(socket, message);
+    }
     return { accepted: true, stamp };
   }
 
   async fetch(request: Request): Promise<Response> {
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return Response.json({ error: "WebSocket Upgrade が必要です。" }, { status: 426 });
+    }
+    const expiresAt = readScreenSocketDeadline(request);
+    if (expiresAt === null) {
+      return Response.json({ error: "会場画面の認証が必要です。" }, { status: 401 });
     }
     this.ensureState();
     if (this.ctx.getWebSockets("stamps").length >= MAX_SCREEN_SOCKETS) {
@@ -113,12 +124,12 @@ export class ReactionHub extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ["stamps"]);
     const attachment: StampSocketAttachment = {
       kind: "stamps",
-      expires_at: Date.now() + 30 * 60 * 1_000,
+      expires_at: expiresAt,
     };
     server.serializeAttachment(attachment);
     await scheduleScreenSocketExpiration(this.ctx, "stamps");
     const readyMessage: StampSocketMessage = { type: "ready" };
-    safeSend(server, JSON.stringify(readyMessage));
+    if (isScreenSocketAuthorized(server)) safeSend(server, JSON.stringify(readyMessage));
     return new Response(null, { status: 101, webSocket: client });
   }
 

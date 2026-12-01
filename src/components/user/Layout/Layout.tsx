@@ -165,6 +165,8 @@ function InnerLayout({
         )}
         {isReachModalOpen && (
           <ReachConfirmationModal
+            key={appState.event_id}
+            eventId={appState.event_id}
             copy={t.reachModal}
             language={language}
             onClose={() => setIsReachModalOpen(false)}

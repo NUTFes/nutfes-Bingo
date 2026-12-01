@@ -52,7 +52,7 @@ flowchart LR
 
 ## 作業環境とCLIを用意する
 
-ローカルにはGit、[mise](https://mise.jdx.dev/getting-started.html)、[Docker Engine](https://docs.docker.com/engine/install/)（`docker buildx`を含む）を用意します。Docker daemonに接続できることも確認してください。WSLの場合はDockerがそのディストリビューションから使える状態にします。Node `26.2.0`とpnpm `11.2.2`は`mise.toml`で固定しています。Wrangler `4.123.0`は`package.json`の開発依存で、グローバルインストールは不要です。
+ローカルにはGit、[mise](https://mise.jdx.dev/getting-started.html)、[Docker Engine](https://docs.docker.com/engine/install/)（`docker buildx`を含む）を用意します。Docker daemonに接続できることも確認してください。WSLの場合はDockerがそのディストリビューションから使える状態にします。Node `26.14.0`とpnpm `11.29.0`は`mise.toml`で固定しています。Wrangler `4.123.0`は`package.json`の開発依存で、グローバルインストールは不要です。
 
 ```bash
 git clone https://github.com/NUTFes/nutfes-Bingo.git
@@ -258,7 +258,7 @@ CONFIRM_PITR=<target-bookmark> mise run recover -- restore \
   --access-jwt-file .cloudflare/admin-access-jwt
 ```
 
-CLIは書き込み先のreceiptを権限`600`で確保し、PITRを予約します。undo用bookmarkをreceiptへ保存・同期してからDOを再起動します。予約後にCLIが中断しても同じplan/outputで再開できます。WebSocketの切断と再接続は想定どおりの動作です。
+CLIは`<output>.pending`に操作を記録してからPITRを予約します。undo用bookmarkを含む権限`600`のreceiptを保存・同期してからDOを再起動します。復元を確認すると、receiptを原子的に更新し、`.pending`を削除します。CLIが中断したら同じplanと`--output`で再開できます。planが15分を過ぎていても、一致する予約済みの復元や保存済みreceiptの完了処理は再開できます。新規予約には有効なplanが必要です。WebSocketの切断と再接続は想定どおりの動作です。
 
 5. Admin/public/Screen stateを紙master logと照合し、欠けた操作をAdminから追記する。
 6. undoする場合はrestore receiptだけを入力にして次を実行する。raw bookmarkによる通常prepareはありません。
@@ -269,7 +269,7 @@ CONFIRM_PITR_UNDO=<undo-bookmark> mise run recover -- undo \
   --access-jwt-file .cloudflare/admin-access-jwt
 ```
 
-CLIはPITRの完了を最大60秒待ちます。時間切れ、Access/Cloudflare障害、復旧見込み不明の場合は観客の前で試行を重ねず、紙の記録とオフライン投影画面で進行します。
+undoが中断した場合は同じreceiptと`--output`で再開できます。CLIはPITRの完了を最大60秒待ちます。時間切れ、Access/Cloudflare障害、復旧見込み不明の場合は観客の前で試行を重ねず、紙の記録とオフライン投影画面で進行します。
 
 ## リソース消失・初回構築時だけ作成する
 
