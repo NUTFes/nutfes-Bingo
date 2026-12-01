@@ -147,6 +147,8 @@ app capはpublic 1,984 + Screen 16です。Cloudflare platform上限より先に
 
 公開の静的ファイルは原則Workerを経由しません。1000 page instanceで初回HTTP、socket upgrade、再接続/fallbackを見込んだ設計上の試算は約16,000 Worker request / 16,000 DO requestです。実人数やアクセス数の保証値ではありません。下表は計画時の基線であり、料金・上限は変更され得るため、判断時はCloudflare Dashboardのaccount aggregateと末尾の公式料金表を照合します。
 
+同じタブでHomeとPrizesを移動する間は、状態と接続を共有します。画面移動1回につき、移動によって発生していた状態取得とsocket upgradeが各1回減ります。たとえば1,000タブが各2回移動する場合、WorkerとGameStateそれぞれで4,000リクエストの削減に相当します。これは画面移動だけの試算です。HTTP fallbackの304応答もWorkerとGameStateに各1リクエストとして届きます。ETagが一致したとき、GameStateからWorkerに渡るのはETagと一致結果です。
+
 | dimension              |         Free基線 | 運用判断                                                |
 | ---------------------- | ---------------: | ------------------------------------------------------- |
 | Worker dynamic request |      100,000/day | static asset除外。optional mutationを先に停止する       |
@@ -161,7 +163,7 @@ Free usageはアカウント全体で共有されます。Free枠で足りるか
 
 ## stamp・reachの負荷が進行を妨げたらWAFで止める
 
-事前にCloudflare WAF custom ruleを1件作り、通常は無効にします。
+既存のCloudflare WAF custom ruleを使います。通常は無効にします。
 
 - name: `optional-public-mutations`
 - expression: `http.request.uri.path in {"/api/bingo/stamps" "/api/bingo/reach"}`
@@ -170,13 +172,15 @@ Free usageはアカウント全体で共有されます。Free枠で足りるか
 
 このruleを有効にするとWorkerより手前でstamp/reachが同時に止まります。負荷、bot traffic、Turnstile障害時は担当者が有効にし、司会へ「演出停止、ビンゴ継続」を伝えてください。Turnstileの検証だけを迂回してreachを通さないでください。会場全体を閉じる場合に別の`event-closed` ruleを使っているなら、次の公開前に無効へ戻します。
 
+スタンプの日次上限は25,000件で、日本時間0時に再開します。上限応答を受け取ったブラウザーは再開時刻まで送信を抑えます。複数端末からの継続したアクセスで利用量が増え、スタンプだけを止める場合は、既存ruleを有効にする前にexpressionを `http.request.uri.path eq "/api/bingo/stamps"` に変更します。復旧時に無効化し、元のstamp/reach両方を対象にしたexpressionへ戻します。
+
 ## イベント中は画面と状態更新を優先する
 
 ### 開場前に表示と手元の記録を確認する
 
 - 主担当と代行担当のログイン、直前と現行のWorker version IDを確認し、`mise run smoke`を実行する。
 - Admin担当の端末、会場画面、公開端末で表示を確認する。
-- `optional-public-mutations`が無効であり、Turnstileの操作とstamp/reachが届くことを確認する。
+- `optional-public-mutations`が無効であり、expressionがstamp/reach両方を対象にしていることを確認する。Turnstileを操作し、stamp/reachが届くことを確認する。
 - 紙の番号・取消・景品当選／引渡し記録を開始し、時刻順に残す。
 
 ### 開場後は異常と利用量を確認する
@@ -211,10 +215,10 @@ reactionやpublic reachだけの停止はイベント停止ではありません
 
 ## 障害時は原因に応じて切り戻す
 
-### stamp / reachだけが異常なら演出を止める
+### スタンプやリーチの異常時は公開操作を止める
 
-1. `optional-public-mutations`をEnable。
-2. stamp/reachを使わず司会と紙集計で継続。
+1. スタンプだけが原因なら上記のstamp単独のexpressionで有効にする。reachにも影響がある場合は通常のexpressionで`optional-public-mutations`を有効にする。
+2. 停止した演出は司会に連絡する。reachも停止した場合は紙で集計を続ける。
 3. GameStateの番号/景品/Admin更新が正常ならinfra変更をしない。
 
 ### コード・assets・設定の不具合なら直前のversionへ戻す

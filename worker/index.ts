@@ -1,5 +1,5 @@
 import { requireAdmin, requireScreen, type AdminIdentity } from "./access";
-import type { AdminCommand, BingoUnifiedState } from "../shared/bingo-transport";
+import type { AdminCommand } from "../shared/bingo-transport";
 import {
   assertPrizeImagePath,
   isClientId,
@@ -19,9 +19,7 @@ import {
   assertWebSocketRequest,
   errorResponse,
   getSameOrigin,
-  ifNoneMatch,
   jsonResponse,
-  makeStateEtag,
   normalizeError,
   notModifiedResponse,
   preflightResponse,
@@ -71,7 +69,7 @@ const worker = {
 
       switch (url.pathname) {
         case "/api/bingo/state":
-          return await handlePublicState(request, env, "state");
+          return await handlePublicState(request, env, "public");
         case "/api/bingo/socket":
           return await handleStateSocket(request, env);
         case "/api/bingo/reach":
@@ -157,32 +155,19 @@ async function handleScreenRoute(request: Request, env: Env, expiresAt: number):
 async function handlePublicState(
   request: Request,
   env: Env,
-  view: "state" | "screen",
+  view: "public" | "screen",
 ): Promise<Response> {
   assertMethod(request, ["GET", "HEAD"]);
-  const state = await getGameState(env).getState();
-  const etag = await makeStateEtag(state);
-  if (ifNoneMatch(request, etag)) return notModifiedResponse(etag);
+  const { etag, state } = await getGameState(env).getConditionalState(
+    view,
+    request.headers.get("If-None-Match"),
+  );
+  if (state === null) return notModifiedResponse(etag);
   return jsonResponse(
-    selectPublicView(state, view),
+    state,
     { headers: { ETag: etag } },
     { cacheControl: "no-cache", requestOrigin: safeRequestOrigin(request) },
   );
-}
-
-function selectPublicView(state: BingoUnifiedState, view: "state" | "screen"): unknown {
-  switch (view) {
-    case "state":
-      return state;
-    case "screen":
-      return {
-        revision: state.revision,
-        numbers: state.numbers,
-        appState: state.appState,
-        latestReachLog: state.latestReachLog,
-        serverTime: state.serverTime,
-      };
-  }
 }
 
 async function handleStateSocket(
@@ -264,7 +249,7 @@ async function handlePublicStamp(request: Request, env: Env): Promise<Response> 
       );
     case "daily_limit":
       return jsonResponse(
-        { data: null, degraded: true, reason: "daily_limit" },
+        { data: null, degraded: true, reason: "daily_limit", retryAt: result.retryAt },
         { status: 202 },
         { requestOrigin: origin },
       );

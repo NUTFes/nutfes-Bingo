@@ -125,6 +125,11 @@ describe("public Worker routes", () => {
       expect(unchanged.headers.get("etag")).toBe(tag);
       expect(unchanged.headers.get("cache-control")).toBe("no-cache");
     }
+    const game = env.GAME_STATE.getByName("game");
+    await expect(game.getConditionalState("public", tag)).resolves.toEqual({
+      etag: tag,
+      state: null,
+    });
   });
 
   it("returns a new snapshot when a restored state reuses the previous revision", async () => {
@@ -139,6 +144,7 @@ describe("public Worker routes", () => {
         String(revision),
       );
     });
+    await evictDurableObject(game);
 
     const restored = await SELF.fetch("http://example.com/api/bingo/state", {
       headers: { "If-None-Match": previousTag! },
@@ -285,6 +291,32 @@ describe("Durable Object state", () => {
 });
 
 describe("ReactionHub durable state", () => {
+  it("includes the next JST midnight in the public daily-limit response", async () => {
+    const reactions = env.REACTION_HUB.getByName("reactions");
+    await runInDurableObject(reactions, (_instance, ctx) => {
+      const day = new Date(Date.now() + 9 * 60 * 60 * 1_000).toISOString().slice(0, 10);
+      ctx.storage.sql.exec("INSERT INTO reaction_state VALUES (1, ?, 25000, 25001)", day);
+    });
+    try {
+      const response = await SELF.fetch("http://example.com/api/bingo/stamps", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://example.com" },
+        body: JSON.stringify({ clientId: crypto.randomUUID(), stampName: "good" }),
+      });
+      expect(response.status).toBe(202);
+      const result = await response.json<{ reason: string; retryAt: string }>();
+      expect(result.reason).toBe("daily_limit");
+      expect(result.retryAt).toMatch(/T15:00:00\.000Z$/);
+      expect(Date.parse(result.retryAt) - Date.now()).toBeGreaterThan(0);
+      expect(Date.parse(result.retryAt) - Date.now()).toBeLessThanOrEqual(86_400_000);
+    } finally {
+      await runInDurableObject(reactions, (_instance, ctx) => {
+        ctx.storage.sql.exec("DELETE FROM reaction_state WHERE id = 1");
+      });
+      await evictDurableObject(reactions);
+    }
+  });
+
   it("preserves an existing daily limit and stamp ID across eviction", async () => {
     const reactions = env.REACTION_HUB.getByName("legacy-reaction-state");
     const fixedNowMs = await runInDurableObject(reactions, (_instance, ctx) => {
@@ -325,6 +357,7 @@ describe("ReactionHub durable state", () => {
         return {
           accepted: await instance.submitStamp("a".repeat(64), "good"),
           limited: await instance.submitStamp("b".repeat(64), "heart"),
+          cachedLimit: await instance.submitStamp("c".repeat(64), "heart"),
         };
       } finally {
         Date.now = actualDateNow;
@@ -335,7 +368,21 @@ describe("ReactionHub durable state", () => {
       accepted: true,
       stamp: { id: 42_001, name: "good" },
     });
-    expect(result.limited).toEqual({ accepted: false, reason: "daily_limit" });
+    const retryAt = new Date(fixedNowMs + 12 * 60 * 60 * 1_000).toISOString();
+    expect(result.limited).toEqual({ accepted: false, reason: "daily_limit", retryAt });
+    expect(result.cachedLimit).toEqual(result.limited);
+    await runInDurableObject(reactions, async (instance) => {
+      const actualDateNow = Date.now;
+      Date.now = () => Date.parse(retryAt);
+      try {
+        await expect(instance.submitStamp("d".repeat(64), "heart")).resolves.toMatchObject({
+          accepted: true,
+          stamp: { id: 42_002 },
+        });
+      } finally {
+        Date.now = actualDateNow;
+      }
+    });
   });
 });
 
@@ -741,9 +788,16 @@ describe("venue Screen authorization", () => {
 
     const local = await SELF.fetch("http://localhost/screen/api/state");
     expect(local.status).toBe(200);
-    await expect(local.json()).resolves.toMatchObject({
-      appState: { event_id: "initial" },
-    });
+    const screenState = await local.json();
+    expect(screenState).toMatchObject({ appState: { event_id: "initial" } });
+    expect(screenState).not.toHaveProperty("prizes");
+    const tag = local.headers.get("etag")!;
+    const conditional = { headers: { "If-None-Match": tag } };
+    const cached = await SELF.fetch("http://localhost/screen/api/state", conditional);
+    expect(cached.status).toBe(304);
+    expect(cached.headers.get("etag")).toBe(tag);
+    expect((await SELF.fetch("http://example.com/screen/api/state", conditional)).status).toBe(401);
+    expect((await SELF.fetch("http://localhost/api/bingo/state", conditional)).status).toBe(200);
   });
 
   it("does not expose legacy Screen and reaction-consumer API routes", async () => {
@@ -806,6 +860,7 @@ describe("Hibernation WebSockets", () => {
       sockets.push(secondSocket);
       await nextMessage(secondSocket);
 
+      await evictDurableObject(env.GAME_STATE.getByName("game"));
       await closeSocket(firstSocket);
       await closeSocket(secondSocket);
 

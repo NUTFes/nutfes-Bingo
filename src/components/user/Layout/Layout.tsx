@@ -21,6 +21,7 @@ import {
 } from "@/components/user/Layout/usePublicPreferences";
 import { usePublicInteractions } from "@/components/user/Layout/usePublicInteractions";
 import { PUBLIC_PREFERENCE_KEYS } from "@/types/bingo/public-preferences";
+import { usePublicSession } from "@/features/user/public-session";
 
 const ReactionStampModal = lazy(
   () => import("@/components/user/ReactionStampModal/ReactionStampModal"),
@@ -32,6 +33,16 @@ const SurveyPromptModal = lazy(
   () => import("@/components/user/SurveyPromptModal/SurveyPromptModal"),
 );
 const SettingsModal = lazy(() => import("./SettingsModal"));
+const stampTimeOptions = {
+  timeZone: "Asia/Tokyo",
+  dateStyle: "medium",
+  timeStyle: "short",
+  hourCycle: "h23",
+} satisfies Intl.DateTimeFormatOptions;
+const stampTimeFormat = {
+  ja: new Intl.DateTimeFormat("ja", stampTimeOptions),
+  en: new Intl.DateTimeFormat("en", stampTimeOptions),
+};
 
 interface InnerLayoutProps {
   children: ReactNode;
@@ -55,12 +66,12 @@ function InnerLayout({
     setIsSortedAscending,
   );
   const [navBarHeight, setNavBarHeight] = useState<string>();
-  const { modalState, stampState } = interactions;
+  const { modalState } = interactions;
+  const { stamp } = usePublicSession();
   const navRef = useRef<HTMLDivElement>(null);
   const { isReactionModalOpen, isSettingsModalOpen, isReachModalOpen, isSurveyModalOpen } =
     modalState;
   const { isReachIconVisible, isSortOrderActive, isDarkMode } = preferences;
-  const { isSending: isStampSending, activeName: activeStampName } = stampState;
   const setIsReactionModalOpen = (value: SetStateAction<boolean>) =>
     interactions.setReactionModalOpen(
       typeof value === "function" ? value(modalState.isReactionModalOpen) : value,
@@ -86,7 +97,15 @@ function InnerLayout({
     }
   }, []);
 
-  const handleReactionClick = interactions.sendStamp;
+  const stampStatus =
+    stamp.notice?.kind === "daily_limit"
+      ? t.stamp.daily_limit.replace(
+          "{{time}}",
+          stampTimeFormat[language].format(stamp.notice.until),
+        )
+      : stamp.notice
+        ? t.stamp[stamp.notice.kind]
+        : "";
 
   const toggleSortOrder = () => {
     if (!setIsSortedAscending) {
@@ -148,9 +167,10 @@ function InnerLayout({
             position={position}
             height={navBarHeight}
             images={[...REACTION_IMAGES]}
-            disabled={isStampSending}
-            activeName={activeStampName || undefined}
-            onClick={handleReactionClick}
+            disabled={stamp.disabled}
+            activeName={stamp.activeName ?? undefined}
+            status={stampStatus}
+            onClick={stamp.sendStamp}
           />
         )}
         {isSurveyModalOpen && (

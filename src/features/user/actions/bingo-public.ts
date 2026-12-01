@@ -30,7 +30,7 @@ function getPublicClientId() {
   return clientId;
 }
 
-async function postPublicAction<T>(url: string, body: Record<string, unknown>, fallback: string) {
+async function postPublicAction(url: string, body: Record<string, unknown>, fallback: string) {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -47,24 +47,54 @@ async function postPublicAction<T>(url: string, body: Record<string, unknown>, f
   } catch {
     throw new Error(fallback);
   }
-  if (!response.ok) {
-    const errorResult = (await response.json().catch(() => null)) as { error?: unknown } | null;
-    throw new Error(typeof errorResult?.error === "string" ? errorResult.error : fallback);
-  }
-  const result = (await response.json().catch(() => null)) as { data?: T } | null;
-  return result?.data as T;
+  return response;
 }
 
-export async function sendReactionStamp(name: StampName) {
+export type StampBackoff = {
+  kind: "daily_limit" | "rate_limited" | "overloaded";
+  until: number;
+};
+
+function readRetryDeadline(header: string | null, now: number): number | null {
+  if (header === null) return null;
+  const value = header.trim();
+  const deadline = /^\d+$/.test(value) ? now + Number(value) * 1_000 : Date.parse(value);
+  return Number.isSafeInteger(deadline) && deadline <= 8.64e15 ? deadline : null;
+}
+
+export async function sendReactionStamp(
+  name: StampName,
+): Promise<{ kind: "accepted" | "sampled" } | StampBackoff> {
   if (!isStampName(name)) {
     throw new Error("リアクションの種類が不正です。");
   }
 
-  return postPublicAction(
+  const response = await postPublicAction(
     "/api/bingo/stamps",
     { clientId: getPublicClientId(), stampName: name },
     "リアクション送信に失敗しました。",
   );
+  const now = Date.now();
+  const retryDeadline = readRetryDeadline(response.headers.get("Retry-After"), now);
+  if (response.status === 429 || response.status === 503) {
+    return {
+      kind: response.status === 429 ? "rate_limited" : "overloaded",
+      until: Math.max(now, retryDeadline ?? now + 2_100),
+    };
+  }
+  if (response.status === 202) {
+    const result = (await response.json().catch(() => null)) as {
+      reason?: unknown;
+      retryAt?: unknown;
+    } | null;
+    if (result?.reason === "sampled") return { kind: "sampled" };
+    if (result?.reason === "daily_limit" && typeof result.retryAt === "string") {
+      const until = Date.parse(result.retryAt);
+      if (Number.isFinite(until)) return { kind: "daily_limit", until };
+    }
+  }
+  if (response.status === 201) return { kind: "accepted" };
+  throw new Error("リアクション送信に失敗しました。");
 }
 
 export async function recordPublicReach(eventId: string, turnstileToken: string) {
@@ -75,9 +105,16 @@ export async function recordPublicReach(eventId: string, turnstileToken: string)
   ) {
     throw new Error("本人確認tokenが不正です。");
   }
-  return postPublicAction(
+  const fallback = "リーチ送信に失敗しました。";
+  const response = await postPublicAction(
     "/api/bingo/reach",
     { clientId: getPublicClientId(), eventId, turnstileToken },
-    "リーチ送信に失敗しました。",
+    fallback,
   );
+  if (!response.ok) {
+    const result = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    throw new Error(typeof result?.error === "string" ? result.error : fallback);
+  }
+  const result = (await response.json().catch(() => null)) as { data?: unknown } | null;
+  return result?.data;
 }

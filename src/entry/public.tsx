@@ -4,10 +4,11 @@ import { BrowserRouter, Route, Routes } from "react-router";
 
 import { HomePage } from "@/features/user/home";
 import { PrizesPage } from "@/features/user/prizes";
+import { PublicSession } from "@/features/user/public-session";
 import "@/styles/fonts.css";
 import "@/styles/user/globals.css";
 
-import { RouteErrorBoundary } from "./AppErrorBoundary";
+import { AppErrorBoundary } from "./AppErrorBoundary";
 import { RouteMetadata } from "./RouteMetadata";
 
 function NotFound() {
@@ -23,13 +24,15 @@ function PublicApp() {
   return (
     <BrowserRouter>
       <RouteMetadata />
-      <RouteErrorBoundary area="public">
+      <AppErrorBoundary area="public">
         <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/prizes" element={<PrizesPage />} />
+          <Route element={<PublicSession />}>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/prizes" element={<PrizesPage />} />
+          </Route>
           <Route path="*" element={<NotFound />} />
         </Routes>
-      </RouteErrorBoundary>
+      </AppErrorBoundary>
     </BrowserRouter>
   );
 }

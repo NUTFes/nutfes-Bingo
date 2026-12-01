@@ -1,4 +1,11 @@
 export const en = {
+  stamp: {
+    daily_limit: "The daily stamp limit has been reached. Sending resumes at {{time}} (JST).",
+    rate_limited: "Wait a moment before sending another stamp.",
+    overloaded: "Stamp sending is busy. Try again in a moment.",
+    sampled: "This stamp was skipped because the service is busy.",
+    failed: "The stamp could not be sent.",
+  },
   reachModal: {
     ariaLabel: "Declare reach",
     title: "Are you reaching?",

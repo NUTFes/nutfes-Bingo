@@ -1,14 +1,11 @@
 import Layout from "@/components/user/Layout/Layout";
 import PrizeCardList from "@/components/user/cards/PrizeCardList/PrizeCardList";
-import Loading from "@/components/user/Loading";
-import { usePrizesRealtimeState } from "@/lib/realtime";
+import { usePublicSession } from "@/features/user/public-session";
 
 export function PrizesPage() {
-  const { prizes, appState, isReady } = usePrizesRealtimeState();
-
-  if (!isReady) {
-    return <Loading />;
-  }
+  const {
+    state: { prizes, appState },
+  } = usePublicSession();
 
   return (
     <Layout appState={appState}>

@@ -185,7 +185,7 @@ async function fetchState(
   };
 }
 
-function useBingoState(view: "public" | "screen" = "public") {
+export function useBingoState(view: "public" | "screen") {
   const [state, setState] = useState<BingoUnifiedState>(createEmptyState);
   const stateRef = useRef(state);
 
@@ -446,8 +446,13 @@ function useBingoState(view: "public" | "screen" = "public") {
       }
     };
 
-    void requestSnapshot();
-    connect();
+    // Strict Mode replays mount effects before this microtask. Leave the
+    // preloaded request and the first connection to the effect that stays mounted.
+    queueMicrotask(() => {
+      if (!active) return;
+      void requestSnapshot();
+      connect();
+    });
     window.addEventListener("online", handleOnline);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
@@ -467,24 +472,6 @@ function useBingoState(view: "public" | "screen" = "public") {
   }, [view]);
 
   return state;
-}
-
-export function useHomeRealtimeState() {
-  const state = useBingoState();
-  return {
-    numbers: state.numbers,
-    appState: state.appState,
-    isReady: state.appState.event_id !== "",
-  };
-}
-
-export function usePrizesRealtimeState() {
-  const state = useBingoState();
-  return {
-    prizes: state.prizes,
-    appState: state.appState,
-    isReady: state.appState.event_id !== "",
-  };
 }
 
 export function useScreenRealtimeState() {

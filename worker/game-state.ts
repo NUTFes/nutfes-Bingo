@@ -25,7 +25,7 @@ import {
   type StoredPrizeRow,
   validationProblem,
 } from "./domain";
-import { capacityResponse } from "./http";
+import { capacityResponse, ifNoneMatch, makeStateEtag } from "./http";
 import {
   expireScreenSockets,
   isScreenSocketAuthorized,
@@ -40,10 +40,15 @@ type PrizeSqlRow = Omit<StoredPrizeRow, "is_won"> & { is_won: number };
 type AppStateSqlRow = Omit<AppStateRow, "is_survey_active"> & { is_survey_active: number };
 type ReachLogSqlRow = ReachLogRow;
 type CachedGameState = Omit<BingoUnifiedState, "serverTime">;
+type StateView = "public" | "screen";
+type CachedSnapshot = {
+  state: CachedGameState;
+  etags: Partial<Record<StateView, Promise<string>>>;
+};
 
 type StateSocketAttachment = {
   kind: "state";
-  view: "public" | "screen";
+  view: StateView;
   expires_at: number;
 };
 
@@ -59,7 +64,8 @@ const PITR_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000;
 const PITR_BOOKMARK_PATTERN = /^[A-Za-z0-9-]{16,256}$/;
 
 export class GameState extends DurableObject<Env> {
-  private cachedState: CachedGameState | null = null;
+  private cachedSnapshot: CachedSnapshot | null = null;
+  private publicSockets: Set<WebSocket> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -75,6 +81,29 @@ export class GameState extends DurableObject<Env> {
 
   async getState(): Promise<BingoUnifiedState> {
     return this.readState();
+  }
+
+  async getConditionalState(
+    view: StateView,
+    validator: string | null,
+  ): Promise<{
+    etag: string;
+    state: BingoUnifiedState | Omit<BingoUnifiedState, "prizes"> | null;
+  }> {
+    // Bind the validator to this snapshot across the digest await, even if a
+    // mutation replaces the cache. PITR restarts the DO and rebuilds both.
+    const { state, etags } = this.readSnapshot();
+    const etag = await (etags[view] ??= makeStateEtag(state, view).catch((error: unknown) => {
+      delete etags[view];
+      throw error;
+    }));
+    if (ifNoneMatch(validator, etag)) return { etag, state: null };
+    const serverTime = new Date().toISOString();
+    if (view === "screen") {
+      const { revision, numbers, appState, latestReachLog } = state;
+      return { etag, state: { revision, numbers, appState, latestReachLog, serverTime } };
+    }
+    return { etag, state: { ...state, serverTime } };
   }
 
   async getStatus(): Promise<{
@@ -620,12 +649,14 @@ export class GameState extends DurableObject<Env> {
     if (expiresAt === null) {
       return Response.json({ error: "会場画面の認証が必要です。" }, { status: 401 });
     }
-    if (view === "screen") {
-      if (this.ctx.getWebSockets("screen").length >= MAX_SCREEN_STATE_SOCKETS) {
-        return capacityResponse("会場画面の接続上限に達しています。");
-      }
-    } else if (this.ctx.getWebSockets("public").length >= MAX_PUBLIC_STATE_SOCKETS) {
-      return capacityResponse("状態配信の接続上限に達しています。");
+    const sockets = this.ctx.getWebSockets(view);
+    const capacity = view === "screen" ? MAX_SCREEN_STATE_SOCKETS : MAX_PUBLIC_STATE_SOCKETS;
+    if (sockets.length >= capacity) {
+      return capacityResponse(
+        view === "screen"
+          ? "会場画面の接続上限に達しています。"
+          : "状態配信の接続上限に達しています。",
+      );
     }
 
     const pair = new WebSocketPair();
@@ -639,10 +670,12 @@ export class GameState extends DurableObject<Env> {
     };
     server.serializeAttachment(attachment);
     if (view === "public") {
+      const publicSockets = this.getTrackedPublicSockets(sockets);
+      publicSockets.add(server);
       console.log({
         metric: "public_websocket_connections",
         cause: "open",
-        connections: this.ctx.getWebSockets("public").length,
+        connections: publicSockets.size,
       });
     }
     if (view === "screen") await scheduleScreenSocketExpiration(this.ctx, "screen");
@@ -677,14 +710,22 @@ export class GameState extends DurableObject<Env> {
   webSocketClose(socket: WebSocket, _code: number, _reason: string, _wasClean: boolean): void {
     const attachment = socket.deserializeAttachment() as StateSocketAttachment | null;
     if (attachment?.kind !== "state" || attachment.view !== "public") return;
+    const sockets = this.getTrackedPublicSockets();
+    sockets.delete(socket);
     console.log({
       metric: "public_websocket_connections",
       cause: "close",
-      connections: this.ctx
-        .getWebSockets("public")
-        .filter((publicSocket) => publicSocket.readyState === WebSocket.OPEN).length,
+      connections: sockets.size,
     });
     // With the current compatibility date the runtime replies to close frames automatically.
+  }
+
+  private getTrackedPublicSockets(current?: WebSocket[]): Set<WebSocket> {
+    return (this.publicSockets ??= new Set(
+      (current ?? this.ctx.getWebSockets("public")).filter(
+        (socket) => socket.readyState === WebSocket.OPEN,
+      ),
+    ));
   }
 
   private initializeSchema(): void {
@@ -848,10 +889,12 @@ export class GameState extends DurableObject<Env> {
   }
 
   private readState(): BingoUnifiedState {
+    return { ...this.readSnapshot().state, serverTime: new Date().toISOString() };
+  }
+
+  private readSnapshot(): CachedSnapshot {
     const revision = this.readRevision();
-    if (this.cachedState?.revision === revision) {
-      return { ...this.cachedState, serverTime: new Date().toISOString() };
-    }
+    if (this.cachedSnapshot?.state.revision === revision) return this.cachedSnapshot;
 
     const state: CachedGameState = {
       revision,
@@ -860,8 +903,7 @@ export class GameState extends DurableObject<Env> {
       appState: this.readAppState(),
       latestReachLog: this.readLatestReachLog(),
     };
-    this.cachedState = state;
-    return { ...state, serverTime: new Date().toISOString() };
+    return (this.cachedSnapshot = { state, etags: {} });
   }
 
   private readNumbers(): NumberRow[] {
