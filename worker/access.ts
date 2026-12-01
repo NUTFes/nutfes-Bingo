@@ -7,9 +7,10 @@ const accessJwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 type AccessIdentity = {
   email: string;
+  expiresAt: number;
 };
 
-export type AdminIdentity = AccessIdentity;
+export type AdminIdentity = Pick<AccessIdentity, "email">;
 
 export async function requireAdmin(request: Request, env: Env): Promise<AdminIdentity> {
   if (isLocalBypass(request, env.LOCAL_ADMIN_BYPASS)) {
@@ -28,7 +29,7 @@ export async function requireAdmin(request: Request, env: Env): Promise<AdminIde
 
 export async function requireScreen(request: Request, env: Env): Promise<AccessIdentity> {
   if (isLocalBypass(request, env.LOCAL_SCREEN_BYPASS)) {
-    return { email: "local-screen@localhost" };
+    return { email: "local-screen@localhost", expiresAt: Number.MAX_SAFE_INTEGER };
   }
 
   const { screenAudience } = parseAccessAudiences(env);
@@ -94,7 +95,11 @@ export async function verifyAccessAssertion(
   if (typeof payload.sub !== "string" || payload.sub.trim() === "") {
     throw new ApiError(401, "Cloudflare Access token の subject が不正です。");
   }
-  return { email };
+  const expiresAt = Math.floor((payload.exp ?? NaN) * 1_000);
+  if (!Number.isSafeInteger(expiresAt)) {
+    throw new ApiError(401, "Cloudflare Access token の有効期限が不正です。");
+  }
+  return { email, expiresAt };
 }
 
 function parseAccessAudiences(env: Env): { adminAudience: string; screenAudience: string } {

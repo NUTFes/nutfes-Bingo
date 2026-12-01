@@ -8,7 +8,12 @@ import {
   validationProblem,
 } from "./domain";
 import { capacityResponse } from "./http";
-import { expireScreenSockets, scheduleScreenSocketExpiration } from "./screen-socket-expiration";
+import {
+  expireScreenSockets,
+  isScreenSocketAuthorized,
+  readScreenSocketDeadline,
+  scheduleScreenSocketExpiration,
+} from "./screen-socket-expiration";
 
 type ReactionStateSqlRow = {
   day: string;
@@ -27,11 +32,13 @@ const DROP_THRESHOLD_PER_SECOND = 100;
 const STAMP_DAILY_LIMIT = 25_000;
 const MAX_SCREEN_SOCKETS = 16;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1_000;
+const DAY_MS = 24 * 60 * 60 * 1_000;
 
 export class ReactionHub extends DurableObject<Env> {
   private readonly lastAcceptedByClient = new Map<string, number>();
   private recentAccepted: number[] = [];
   private sampleSequence = 0;
+  private dailyLimitUntil = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -42,11 +49,17 @@ export class ReactionHub extends DurableObject<Env> {
   }
 
   async submitStamp(clientHash: string, stampName: string): Promise<StampSubmissionResult> {
-    this.ensureState();
     assertClientHash(clientHash);
     if (!isStampName(stampName)) validationProblem("リアクションの種類が不正です。");
 
     const nowMs = Date.now();
+    if (nowMs < this.dailyLimitUntil) {
+      return {
+        accepted: false,
+        reason: "daily_limit",
+        retryAt: new Date(this.dailyLimitUntil).toISOString(),
+      };
+    }
     const previous = this.lastAcceptedByClient.get(clientHash);
     if (previous !== undefined && nowMs - previous < CLIENT_INTERVAL_MS) {
       return {
@@ -69,20 +82,31 @@ export class ReactionHub extends DurableObject<Env> {
     }
 
     const day = jstCalendarDay(nowMs);
+    this.ensureState();
     const persisted = this.ctx.storage.transactionSync(() => {
       const state = this.readStateRow();
       const currentCount = state.day === day ? state.daily_count : 0;
       if (currentCount >= STAMP_DAILY_LIMIT) return null;
       return this.ctx.storage.sql
-        .exec<{ stamp_id: number }>(
+        .exec<{ stamp_id: number; daily_count: number }>(
           "UPDATE reaction_state SET day = ?, daily_count = ?, next_id = next_id + 1 " +
-            "WHERE id = 1 RETURNING next_id - 1 AS stamp_id",
+            "WHERE id = 1 RETURNING next_id - 1 AS stamp_id, daily_count",
           day,
           currentCount + 1,
         )
         .one();
     });
-    if (persisted === null) return { accepted: false, reason: "daily_limit" };
+    if (persisted === null || persisted.daily_count === STAMP_DAILY_LIMIT) {
+      this.dailyLimitUntil =
+        (Math.floor((nowMs + JST_OFFSET_MS) / DAY_MS) + 1) * DAY_MS - JST_OFFSET_MS;
+    }
+    if (persisted === null) {
+      return {
+        accepted: false,
+        reason: "daily_limit",
+        retryAt: new Date(this.dailyLimitUntil).toISOString(),
+      };
+    }
 
     this.lastAcceptedByClient.set(clientHash, nowMs);
     this.pruneClientRateLimits(nowMs);
@@ -94,13 +118,19 @@ export class ReactionHub extends DurableObject<Env> {
     };
     const socketMessage: StampSocketMessage = { type: "stamp", stamp };
     const message = JSON.stringify(socketMessage);
-    for (const socket of this.ctx.getWebSockets("stamps")) safeSend(socket, message);
+    for (const socket of this.ctx.getWebSockets("stamps")) {
+      if (isScreenSocketAuthorized(socket)) safeSend(socket, message);
+    }
     return { accepted: true, stamp };
   }
 
   async fetch(request: Request): Promise<Response> {
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return Response.json({ error: "WebSocket Upgrade が必要です。" }, { status: 426 });
+    }
+    const expiresAt = readScreenSocketDeadline(request);
+    if (expiresAt === null) {
+      return Response.json({ error: "会場画面の認証が必要です。" }, { status: 401 });
     }
     this.ensureState();
     if (this.ctx.getWebSockets("stamps").length >= MAX_SCREEN_SOCKETS) {
@@ -113,12 +143,12 @@ export class ReactionHub extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ["stamps"]);
     const attachment: StampSocketAttachment = {
       kind: "stamps",
-      expires_at: Date.now() + 30 * 60 * 1_000,
+      expires_at: expiresAt,
     };
     server.serializeAttachment(attachment);
     await scheduleScreenSocketExpiration(this.ctx, "stamps");
     const readyMessage: StampSocketMessage = { type: "ready" };
-    safeSend(server, JSON.stringify(readyMessage));
+    if (isScreenSocketAuthorized(server)) safeSend(server, JSON.stringify(readyMessage));
     return new Response(null, { status: 101, webSocket: client });
   }
 

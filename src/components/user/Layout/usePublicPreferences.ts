@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useSyncExternalStore, useState } from "react";
 
 import {
   applyPublicTheme,
@@ -7,11 +7,20 @@ import {
   readPublicPreference,
   parseBooleanPreference,
   resolveDarkModePreference,
-  shouldShowReachIcon,
 } from "@/types/bingo/public-preferences";
 
+import { hasConfirmedReach } from "@/features/user/actions/bingo-public";
+
+function subscribeReach(update: () => void) {
+  window.addEventListener("reach-confirmed", update);
+  window.addEventListener("storage", update);
+  return () => {
+    window.removeEventListener("reach-confirmed", update);
+    window.removeEventListener("storage", update);
+  };
+}
+
 export type PublicPreferenceState = {
-  isReachIconVisible: boolean;
   isSortOrderActive: boolean;
   isDarkMode: boolean;
 };
@@ -28,9 +37,11 @@ export function usePublicPreferences(
   eventId: string,
   setIsSortedAscending?: (value: boolean) => void,
 ) {
-  const confirmedReachEventRef = useRef<string | null>(null);
+  const isReachIconVisible = useSyncExternalStore(
+    subscribeReach,
+    () => eventId !== "" && !hasConfirmedReach(eventId),
+  );
   const [preferences, setPreferences] = useState<PublicPreferenceState>(() => ({
-    isReachIconVisible: false,
     isSortOrderActive: DEFAULT_PUBLIC_PREFERENCES.isSortedAscending,
     isDarkMode: resolveDarkModePreference(DEFAULT_PUBLIC_PREFERENCES.isDarkMode),
   }));
@@ -42,14 +53,7 @@ export function usePublicPreferences(
     } catch {
       // Privacy modes may disable persistent storage and cookies.
     }
-    const lastReachedEventId =
-      readPublicPreference(PUBLIC_PREFERENCE_KEYS.lastReachedEventId) ??
-      confirmedReachEventRef.current;
-    setPreferences((previous) => ({
-      ...previous,
-      isReachIconVisible: shouldShowReachIcon(eventId, lastReachedEventId),
-    }));
-  }, [eventId]);
+  }, []);
 
   useLayoutEffect(() => {
     const nextSortOrder = parseBooleanPreference(
@@ -73,17 +77,9 @@ export function usePublicPreferences(
     applyPublicTheme(preferences.isDarkMode);
   }, [preferences.isDarkMode]);
 
-  const markReachConfirmed = () => {
-    confirmedReachEventRef.current = eventId;
-    if (eventId !== "") {
-      try {
-        window.localStorage.setItem(PUBLIC_PREFERENCE_KEYS.lastReachedEventId, eventId);
-      } catch {
-        // The in-memory state still prevents duplicate interaction in this page.
-      }
-    }
-    setPreferences((previous) => ({ ...previous, isReachIconVisible: false }));
+  return {
+    preferences: { ...preferences, isReachIconVisible },
+    setPreferences,
+    persistBooleanPreference,
   };
-
-  return { preferences, setPreferences, persistBooleanPreference, markReachConfirmed };
 }

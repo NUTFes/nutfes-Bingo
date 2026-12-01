@@ -1,6 +1,23 @@
+export const SCREEN_EXPIRATION_HEADER = "X-Bingo-Screen-Expires-At";
+
+export function readScreenSocketDeadline(request: Request): number | null {
+  const expiration = Number(request.headers.get(SCREEN_EXPIRATION_HEADER));
+  const now = Date.now();
+  return Number.isSafeInteger(expiration) && expiration > now
+    ? Math.min(expiration, now + 30 * 60 * 1_000)
+    : null;
+}
+
 type SocketAttachment = {
   expires_at?: unknown;
 };
+
+export function isScreenSocketAuthorized(socket: WebSocket): boolean {
+  const expiration = readExpiration(socket);
+  if (expiration !== null && expiration > Date.now()) return true;
+  safeClose(socket, 1012, "screen authorization refresh");
+  return false;
+}
 
 export async function scheduleScreenSocketExpiration(
   ctx: DurableObjectState,

@@ -185,9 +185,11 @@ async function fetchState(
   };
 }
 
-function useBingoState(view: "public" | "screen" = "public") {
+export function useBingoState(view: "public" | "screen") {
   const [state, setState] = useState<BingoUnifiedState>(createEmptyState);
   const stateRef = useRef(state);
+  const [updatesStopped, setUpdatesStopped] = useState(false);
+  const retry = useRef<() => void>(() => {});
 
   useEffect(() => {
     let active = true;
@@ -270,6 +272,7 @@ function useBingoState(view: "public" | "screen" = "public") {
     const markSocketReady = (candidate: WebSocket) => {
       if (socket !== candidate || socketReady) return;
       socketReady = true;
+      setUpdatesStopped(false);
       clearTimer(readyTimer);
       readyTimer = null;
       clearTimer(fallbackTimer);
@@ -294,6 +297,7 @@ function useBingoState(view: "public" | "screen" = "public") {
         view === "screen" && fallbackAttempt >= MAX_FALLBACK_ATTEMPTS;
       if (fallbackAttempt >= MAX_FALLBACK_ATTEMPTS && !isLongTailScreenRecovery) {
         fallbackTimer = null;
+        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS && !socket) setUpdatesStopped(true);
         return;
       }
       const baseInterval =
@@ -428,6 +432,7 @@ function useBingoState(view: "public" | "screen" = "public") {
     };
 
     const restartRecovery = async () => {
+      setUpdatesStopped(false);
       reconnectAttempt = 0;
       fallbackAttempt = 0;
       await requestSnapshot();
@@ -436,6 +441,18 @@ function useBingoState(view: "public" | "screen" = "public") {
         return;
       }
       connect();
+    };
+    let lastRetry = -Infinity;
+    retry.current = () => {
+      if (
+        !active ||
+        navigator.onLine === false ||
+        socketReady ||
+        performance.now() - lastRetry < 30_000
+      )
+        return;
+      lastRetry = performance.now();
+      void restartRecovery();
     };
     const handleOnline = () => void restartRecovery();
     const handleVisibilityChange = () => {
@@ -446,8 +463,13 @@ function useBingoState(view: "public" | "screen" = "public") {
       }
     };
 
-    void requestSnapshot();
-    connect();
+    // Strict Mode replays mount effects before this microtask. Leave the
+    // preloaded request and the first connection to the effect that stays mounted.
+    queueMicrotask(() => {
+      if (!active) return;
+      void requestSnapshot();
+      connect();
+    });
     window.addEventListener("online", handleOnline);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
@@ -466,29 +488,11 @@ function useBingoState(view: "public" | "screen" = "public") {
     };
   }, [view]);
 
-  return state;
-}
-
-export function useHomeRealtimeState() {
-  const state = useBingoState();
-  return {
-    numbers: state.numbers,
-    appState: state.appState,
-    isReady: state.appState.event_id !== "",
-  };
-}
-
-export function usePrizesRealtimeState() {
-  const state = useBingoState();
-  return {
-    prizes: state.prizes,
-    appState: state.appState,
-    isReady: state.appState.event_id !== "",
-  };
+  return { state, updatesStopped, retry };
 }
 
 export function useScreenRealtimeState() {
-  const state = useBingoState("screen");
+  const { state } = useBingoState("screen");
   return {
     numbers: state.numbers,
     latestReachLog: state.latestReachLog,
