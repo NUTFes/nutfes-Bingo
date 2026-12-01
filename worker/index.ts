@@ -210,6 +210,11 @@ async function handlePublicReach(request: Request, env: Env): Promise<Response> 
   if (!isRecord(body) || !isClientId(body.clientId)) {
     throw new ApiError(400, "clientId が不正です。");
   }
+  if (body.eventId === undefined)
+    throw new ApiError(
+      400,
+      "ページを再読み込みしてからリーチを送信してください。 Please reload the page.",
+    );
   const eventId = parseEventId(body.eventId);
   const turnstileToken = parseTurnstileToken(body.turnstileToken);
   await verifyTurnstileToken(request, env, turnstileToken);

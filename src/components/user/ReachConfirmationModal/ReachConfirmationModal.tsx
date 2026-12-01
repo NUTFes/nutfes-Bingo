@@ -23,7 +23,6 @@ type ReachConfirmationModalProps = {
   language: "ja" | "en";
   eventId: string;
   onClose: () => void;
-  onConfirmed: () => void;
 };
 
 function getActionErrorMessage(error: unknown, fallback: string) {
@@ -35,7 +34,6 @@ export default function ReachConfirmationModal({
   language,
   eventId,
   onClose,
-  onConfirmed,
 }: ReachConfirmationModalProps) {
   const [state, setState] = useState({
     isSending: false,
@@ -70,7 +68,6 @@ export default function ReachConfirmationModal({
       try {
         await recordPublicReach(eventId, submittedToken);
         if (!mountedRef.current) return;
-        onConfirmed();
         onClose();
       } catch (error) {
         if (!mountedRef.current) return;
@@ -85,7 +82,7 @@ export default function ReachConfirmationModal({
         requestInFlightRef.current = false;
       }
     },
-    [eventId, onClose, onConfirmed],
+    [eventId, onClose],
   );
 
   const handleConfirm = () => {

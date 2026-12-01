@@ -264,6 +264,10 @@ CONFIRM_PITR=<target-bookmark> mise run recover -- restore \
 
 CLIは`<output>.pending`に操作を記録してからPITRを予約します。undo用bookmarkを含む権限`600`のreceiptを保存・同期してからDOを再起動します。復元を確認すると、receiptを原子的に更新し、`.pending`を削除します。CLIが中断したら同じplanと`--output`で再開できます。planが15分を過ぎていても、一致する予約済みの復元や保存済みreceiptの完了処理は再開できます。新規予約には有効なplanが必要です。WebSocketの切断と再接続は想定どおりの動作です。
 
+予約直後に CLI が中断し、receipt 保存前に DO が自主再起動すると、PITR が適用されても予約情報が消える場合があります。既定の receipt は restore が `<plan>.receipt.json`、undo が `<receipt>.undo.json` です。CLI は入力ファイルの隣に `.operation.json` を保存し、同じ操作の出力先を固定します。旧版で中断した操作では、当時表示された出力先を `--output` で指定してください。同じ出力先で再開し、一致する予約が残っていれば CLI が undo bookmark を回収します。`.pending` だけが残り、DO に予約がなければ CLI は停止します。eventId、revision、現在の bookmark だけでは適用の有無を確定できません。出力先を変えたり、記録を削除したりして同じ復元を再予約しないでください。
+
+この場合は書き込みを止め、plan と `.pending` を保全し、管理画面の抽選番号・景品・リーチ件数を当日の運営記録と照合してください。意図した状態なら照合結果を記録して再開します。receipt がなく、予約時の undo bookmark を回収できなければ CLI の undo は使えません。修復が必要なら記録から確認できる復元時刻を二人で選び、新しい PITR plan をレビューします。時刻を確定できない場合は作業を停止してください。
+
 5. Admin/public/Screen stateを紙master logと照合し、欠けた操作をAdminから追記する。
 6. undoする場合はrestore receiptだけを入力にして次を実行する。raw bookmarkによる通常prepareはありません。
 

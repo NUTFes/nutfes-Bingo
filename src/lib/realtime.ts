@@ -188,6 +188,8 @@ async function fetchState(
 export function useBingoState(view: "public" | "screen") {
   const [state, setState] = useState<BingoUnifiedState>(createEmptyState);
   const stateRef = useRef(state);
+  const [updatesStopped, setUpdatesStopped] = useState(false);
+  const retry = useRef<() => void>(() => {});
 
   useEffect(() => {
     let active = true;
@@ -270,6 +272,7 @@ export function useBingoState(view: "public" | "screen") {
     const markSocketReady = (candidate: WebSocket) => {
       if (socket !== candidate || socketReady) return;
       socketReady = true;
+      setUpdatesStopped(false);
       clearTimer(readyTimer);
       readyTimer = null;
       clearTimer(fallbackTimer);
@@ -294,6 +297,7 @@ export function useBingoState(view: "public" | "screen") {
         view === "screen" && fallbackAttempt >= MAX_FALLBACK_ATTEMPTS;
       if (fallbackAttempt >= MAX_FALLBACK_ATTEMPTS && !isLongTailScreenRecovery) {
         fallbackTimer = null;
+        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS && !socket) setUpdatesStopped(true);
         return;
       }
       const baseInterval =
@@ -428,6 +432,7 @@ export function useBingoState(view: "public" | "screen") {
     };
 
     const restartRecovery = async () => {
+      setUpdatesStopped(false);
       reconnectAttempt = 0;
       fallbackAttempt = 0;
       await requestSnapshot();
@@ -436,6 +441,18 @@ export function useBingoState(view: "public" | "screen") {
         return;
       }
       connect();
+    };
+    let lastRetry = -Infinity;
+    retry.current = () => {
+      if (
+        !active ||
+        navigator.onLine === false ||
+        socketReady ||
+        performance.now() - lastRetry < 30_000
+      )
+        return;
+      lastRetry = performance.now();
+      void restartRecovery();
     };
     const handleOnline = () => void restartRecovery();
     const handleVisibilityChange = () => {
@@ -471,11 +488,11 @@ export function useBingoState(view: "public" | "screen") {
     };
   }, [view]);
 
-  return state;
+  return { state, updatesStopped, retry };
 }
 
 export function useScreenRealtimeState() {
-  const state = useBingoState("screen");
+  const { state } = useBingoState("screen");
   return {
     numbers: state.numbers,
     latestReachLog: state.latestReachLog,

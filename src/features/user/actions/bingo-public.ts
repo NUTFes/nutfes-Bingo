@@ -1,3 +1,4 @@
+import { PUBLIC_PREFERENCE_KEYS, shouldShowReachIcon } from "@/types/bingo/public-preferences";
 import { STAMP_NAMES, type StampName } from "@/types/bingo/types";
 
 const PUBLIC_CLIENT_ID_KEY = "nutfes-bingo:public-client-id:v1";
@@ -97,6 +98,21 @@ export async function sendReactionStamp(
   throw new Error("リアクション送信に失敗しました。");
 }
 
+const confirmedEvents = new Set<string>();
+const reachKey = (eventId: string) => `nutfes-bingo:reach:${eventId}`;
+
+export function hasConfirmedReach(eventId: string) {
+  if (confirmedEvents.has(eventId)) return true;
+  try {
+    return (
+      localStorage.getItem(reachKey(eventId)) === "true" ||
+      !shouldShowReachIcon(eventId, localStorage.getItem(PUBLIC_PREFERENCE_KEYS.lastReachedEventId))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function recordPublicReach(eventId: string, turnstileToken: string) {
   if (
     turnstileToken.length === 0 ||
@@ -115,6 +131,11 @@ export async function recordPublicReach(eventId: string, turnstileToken: string)
     const result = (await response.json().catch(() => null)) as { error?: unknown } | null;
     throw new Error(typeof result?.error === "string" ? result.error : fallback);
   }
-  const result = (await response.json().catch(() => null)) as { data?: unknown } | null;
-  return result?.data;
+  confirmedEvents.add(eventId);
+  try {
+    localStorage.setItem(reachKey(eventId), "true");
+  } catch {
+    // Remember confirmation for the lifetime of this tab.
+  }
+  window.dispatchEvent(new Event("reach-confirmed"));
 }

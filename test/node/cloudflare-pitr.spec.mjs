@@ -98,7 +98,7 @@ function setup(t) {
     cwd,
     json,
     expirePlan: () => plan(16 * 60 * 1_000),
-    run(command, crash = "") {
+    run(command, crash = "", output = "output.json") {
       const source = command === "restore" ? ["--plan", "plan.json"] : ["--receipt", "source.json"];
       return spawnSync(
         process.execPath,
@@ -111,7 +111,7 @@ function setup(t) {
           "--access-jwt-file",
           "access.jwt",
           "--output",
-          "output.json",
+          output,
         ],
         {
           cwd,
@@ -179,3 +179,21 @@ test("an expired plan cannot reserve or schedule a new restore", posix, (t) => {
   assert.throws(() => fixture.json("output.json.pending"), { code: "ENOENT" });
   assert.equal(fixture.json("remote.json").schedules, 0);
 });
+
+for (const revision of [1, 2]) {
+  test(`fails closed after an unobserved restart at revision ${revision}`, posix, (t) => {
+    const fixture = setup(t);
+    assert.equal(fixture.run("restore", "schedule").status, 70);
+    const state = { ...fixture.json("remote.json"), pending: false, restarts: 1, revision };
+    writeFileSync(join(fixture.cwd, "remote.json"), JSON.stringify(state));
+    const result = fixture.run("restore");
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /PITR outcome unknown/);
+    const changedOutput = fixture.run("restore", "", "another.json");
+    assert.notEqual(changedOutput.status, 0);
+    assert.match(changedOutput.stderr, /different operation/);
+    assert.deepEqual(fixture.json("remote.json"), state);
+    assert.throws(() => fixture.json("output.json"), { code: "ENOENT" });
+    assert.equal(fixture.json("output.json.pending").targetBookmark, targetBookmark);
+  });
+}

@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import process from "node:process";
 
 const BOOKMARK_PATTERN = /^[A-Za-z0-9-]{16,256}$/;
@@ -181,8 +181,7 @@ if (command === "restore") {
   if (process.env.CONFIRM_PITR !== plan.targetBookmark) {
     throw new Error(`Set CONFIRM_PITR=${plan.targetBookmark} after two-person review`);
   }
-  const output =
-    options.get("output") ?? `.cloudflare/recovery/pitr-${Date.now().toString(36)}.receipt.json`;
+  const output = options.get("output") ?? `${planPath}.receipt.json`;
   await scheduleAndRestart({
     output,
     targetBookmark: plan.targetBookmark,
@@ -217,8 +216,7 @@ if (
 if (process.env.CONFIRM_PITR_UNDO !== sourceReceipt.undoBookmark) {
   throw new Error(`Set CONFIRM_PITR_UNDO=${sourceReceipt.undoBookmark} after two-person review`);
 }
-const output =
-  options.get("output") ?? `.cloudflare/recovery/pitr-undo-${Date.now().toString(36)}.receipt.json`;
+const output = options.get("output") ?? `${sourceReceiptPath}.undo.json`;
 await scheduleAndRestart({
   output,
   targetBookmark: sourceReceipt.undoBookmark,
@@ -235,9 +233,23 @@ await scheduleAndRestart({
 async function scheduleAndRestart(input) {
   const reservationPath = `${input.output}.pending`;
   const existingReceipt = await readOperationFile(input.output, input.receipt);
+  let reservation = await readOperationFile(reservationPath, input.receipt);
+  if (reservation === null && existingReceipt === null) assertPlanFresh(input);
+  // A retry with a different --output must not lose the original reservation.
+  const source = input.receipt.sourcePlan ?? input.receipt.sourceReceipt;
+  const outputRecord = { ...input.receipt, output: resolve(input.output) };
+  const recordPath = `${source}.operation.json`;
+  if (
+    (await readOperationFile(recordPath, outputRecord)) === null &&
+    !(await publishPrivateJson(recordPath, outputRecord)) &&
+    (await readOperationFile(recordPath, outputRecord)) === null
+  ) {
+    throw new Error("PITR output record disappeared during reservation");
+  }
+
   if (existingReceipt?.completedAt) {
     assertUndoBookmark(existingReceipt);
-    if (await readOperationFile(reservationPath, input.receipt)) {
+    if (reservation !== null) {
       await removeIfPresent(reservationPath);
     }
     console.log(`PITR already completed. Keep ${input.output} for undo.`);
@@ -245,9 +257,8 @@ async function scheduleAndRestart(input) {
   }
   if (existingReceipt !== null) assertUndoBookmark(existingReceipt);
 
-  let reservation = await readOperationFile(reservationPath, input.receipt);
+  let ownsReservation = false;
   if (reservation === null && existingReceipt === null) {
-    assertPlanFresh(input);
     const expected =
       input.expectedEventId === undefined
         ? await readRecoveryStatus(await readHealth())
@@ -263,6 +274,7 @@ async function scheduleAndRestart(input) {
       currentBookmark: expected.currentBookmark,
     };
     if (await publishPrivateJson(reservationPath, intent)) {
+      ownsReservation = true;
       reservation = intent;
     } else {
       reservation = await readOperationFile(reservationPath, input.receipt);
@@ -292,6 +304,11 @@ async function scheduleAndRestart(input) {
   if (status.recoveryPending) {
     assertMatchingPending(status, input, expected, receipt);
   } else if (receipt === null) {
+    if (!ownsReservation) {
+      throw new Error(
+        "PITR outcome unknown: reservation exists without a pending recovery or receipt. GameState may already have restarted. Do not schedule again. Automatic undo is unavailable.",
+      );
+    }
     assertPlanFresh(input);
     if (
       !matchesExpectedState(status, expected) ||
@@ -315,7 +332,12 @@ async function scheduleAndRestart(input) {
       ).data;
     } catch (error) {
       status = await readRecoveryStatus(await readHealth());
-      if (!status.recoveryPending) throw error;
+      if (!status.recoveryPending) {
+        throw new Error(
+          "PITR outcome unknown after schedule. Preserve the reservation and do not schedule again.",
+          { cause: error },
+        );
+      }
       assertMatchingPending(status, input, expected, receipt);
     }
     if (!status.recoveryPending) {

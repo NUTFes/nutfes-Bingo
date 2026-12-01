@@ -61,7 +61,7 @@ function InnerLayout({
   const { language, t } = useBingoLanguage();
 
   const interactions = usePublicInteractions(appState);
-  const { preferences, setPreferences, markReachConfirmed } = usePublicPreferences(
+  const { preferences, setPreferences } = usePublicPreferences(
     appState.event_id,
     setIsSortedAscending,
   );
@@ -190,7 +190,6 @@ function InnerLayout({
             copy={t.reachModal}
             language={language}
             onClose={() => setIsReachModalOpen(false)}
-            onConfirmed={markReachConfirmed}
           />
         )}
         {isSettingsModalOpen && (

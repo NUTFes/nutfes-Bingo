@@ -225,6 +225,16 @@ describe("public Worker routes", () => {
     const beforeResponse = await SELF.fetch("http://example.com/api/bingo/state");
     const before = await beforeResponse.json<{ revision: number }>();
 
+    const legacy = await SELF.fetch("http://example.com/api/bingo/reach", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://example.com" },
+      body: JSON.stringify({ clientId: crypto.randomUUID(), turnstileToken: "legacy-token" }),
+    });
+    expect(legacy.status).toBe(400);
+    await expect(legacy.json()).resolves.toMatchObject({
+      error: expect.stringContaining("再読み込み"),
+    });
+
     const missing = await SELF.fetch("http://example.com/api/bingo/reach", {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: "http://example.com" },

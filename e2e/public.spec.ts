@@ -39,6 +39,11 @@ test("preloads the first prize and retains the HTTP snapshot while the socket is
   page,
 }) => {
   let requests = 0;
+  let imageRequests = 0;
+  await page.route("**/*/prizes/fixture.png", async (route) => {
+    imageRequests++;
+    await route.fulfill({ path: "public/opengraph-image.png", contentType: "image/png" });
+  });
   await page.routeWebSocket("**/api/bingo/socket", (socket) => socket.close());
   await page.route("**/api/bingo/state", async (route) => {
     requests += 1;
@@ -53,13 +58,26 @@ test("preloads the first prize and retains the HTTP snapshot while the socket is
         revision: 1,
         appState: { event_id: "initial" },
         numbers: [{ id: 1, number: 73 }],
-        prizes: [{ id: 1, name_jp: "先行取得の景品", image_url: "/favicon.ico" }],
+        prizes: [
+          { id: 1, name_jp: "先行取得の景品", image_url: "/api/prize-images/prizes/fixture.png" },
+        ],
       },
     });
   });
   await page.goto("/prizes/");
   await expect(page.getByText("先行取得の景品", { exact: true })).toBeVisible();
   await expect(page.locator("link[data-initial-prize-image]")).toHaveCount(1);
+  const prizeImage = page.getByRole("img", { name: "先行取得の景品" });
+  await prizeImage.evaluate((image) => (image as HTMLImageElement).decode());
+  expect(imageRequests).toBe(1);
+  expect(
+    await prizeImage.evaluate((element) => {
+      const image = element as HTMLImageElement;
+      return performance
+        .getEntriesByName(image.currentSrc)
+        .map((entry) => (entry as PerformanceResourceTiming).initiatorType);
+    }),
+  ).toEqual(["link"]);
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByRole("main").getByText("73", { exact: true })).toBeVisible();
   expect(requests).toBe(1);
@@ -225,4 +243,113 @@ test("public pages support mobile keyboard navigation", async ({ page }) => {
 
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "SETTINGS", exact: true })).toBeVisible();
+});
+
+for (const hasState of [true, false]) {
+  test(`recovers exhausted public retries with initial state ${hasState}`, async ({ page }) => {
+    let http = 0;
+    let ws = 0;
+    let recovered = false;
+    await page.clock.install();
+    await page.routeWebSocket("**/api/bingo/socket", async (socket) => {
+      ws++;
+      await socket.close();
+    });
+    await page.route("**/api/bingo/state", (route) => {
+      http++;
+      return hasState || recovered
+        ? route.fulfill({ json: { revision: 1, appState: { event_id: "initial" } } })
+        : route.fulfill({ status: 503 });
+    });
+    await page.goto("/");
+    for (let index = 0; index < 20; index++) {
+      await page.clock.fastForward(360_000);
+      if (await page.getByText(/Updates paused/).count()) break;
+    }
+    await expect(page.getByText(/Updates paused/)).toBeVisible();
+    expect(http).toBe(7);
+    expect(ws).toBe(8);
+    recovered = true;
+    await page.getByRole("button", { name: hasState ? "Prizes" : /Retry/ }).click();
+    await expect.poll(() => http).toBe(8);
+    await expect.poll(() => ws).toBe(9);
+    await expect(
+      page.getByRole("button", { name: hasState ? "Back" : "Prizes", exact: true }),
+    ).toBeVisible();
+  });
+}
+
+test.describe("stamp picker", () => {
+  test.use({ hasTouch: true });
+  for (const [width, height] of [
+    [570, 320],
+    [390, 844],
+  ]) {
+    for (const language of ["ja", "en"]) {
+      test(`all stamps at ${width}x${height} in ${language}`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await page.addInitScript((lang) => localStorage.setItem("bingo-language", lang), language);
+        await page.goto("/");
+        await page.getByRole("button", { name: "Reactions", exact: true }).tap();
+        const buttons = page.getByRole("button", { name: / icon$/ });
+        await expect(buttons).toHaveCount(8);
+        await buttons.first().focus();
+        for (const button of await buttons.all()) {
+          await expect(button).toBeFocused();
+          await button.tap({ trial: true });
+          await page.keyboard.press("Tab");
+        }
+      });
+    }
+  }
+});
+
+test("retains both confirmations when an earlier event responds after navigation", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.turnstile = {
+      render: (_, options) => {
+        options.callback("mock-token");
+        return "widget";
+      },
+      remove() {},
+      reset() {},
+    };
+  });
+  const snapshot = (eventId: string, revision: number) => ({
+    appState: { event_id: eventId },
+    revision,
+  });
+  const first = snapshot("first", 1);
+  await page.route("**/api/bingo/state", (route) => route.fulfill({ json: first }));
+  let rollover: (() => void) | undefined;
+  await page.routeWebSocket("**/api/bingo/socket", (socket) => {
+    socket.send(JSON.stringify({ type: "state", state: first }));
+    rollover = () => socket.send(JSON.stringify({ type: "state", state: snapshot("second", 2) }));
+  });
+  let completeFirst: (() => Promise<void>) | undefined;
+  await page.route("**/api/bingo/reach", async (route) => {
+    const finish = () => route.fulfill({ json: { data: 1 } });
+    if (route.request().postDataJSON().eventId === "first") completeFirst = finish;
+    else await finish();
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Prizes", exact: true }).click();
+  const reach = page.getByRole("button", { name: "REACH", exact: true });
+  const submit = page.getByRole("button", { name: "リーチする", exact: true });
+  await reach.click();
+  await submit.click();
+  await expect.poll(() => !!completeFirst).toBe(true);
+  await page.goBack();
+  rollover!();
+  await reach.click();
+  await submit.click();
+  await expect(reach).toHaveCount(0);
+  await completeFirst!();
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("nutfes-bingo:reach:first")))
+    .toBe("true");
+  expect(await page.evaluate(() => localStorage.getItem("nutfes-bingo:reach:second"))).toBe("true");
+  await expect(reach).toHaveCount(0);
 });
