@@ -247,6 +247,10 @@ test("public pages support mobile keyboard navigation", async ({ page }) => {
 
 for (const hasState of [true, false]) {
   test(`recovers exhausted public retries with initial state ${hasState}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    if (!hasState) await page.addInitScript(() => localStorage.setItem("bingo-language", "en"));
+    const title = hasState ? "最新の番号を確認できません" : "The latest number is unavailable";
+    const retry = hasState ? "もう一度試す" : "Try again";
     let http = 0;
     let ws = 0;
     let recovered = false;
@@ -264,13 +268,15 @@ for (const hasState of [true, false]) {
     await page.goto("/");
     for (let index = 0; index < 20; index++) {
       await page.clock.fastForward(360_000);
-      if (await page.getByText(/Updates paused/).count()) break;
+      if (http === 7 && ws === 8 && (await page.getByText(title).count())) break;
     }
-    await expect(page.getByText(/Updates paused/)).toBeVisible();
+    await expect(page.getByRole("status")).toContainText(title);
+    await expect(page.getByRole("button", { name: retry })).toBeVisible();
+    await expect(page.getByRole("button", { name: "再読み込み" })).toHaveCount(0);
     expect(http).toBe(7);
     expect(ws).toBe(8);
     recovered = true;
-    await page.getByRole("button", { name: hasState ? "Prizes" : /Retry/ }).click();
+    await page.getByRole("button", { name: hasState ? "Prizes" : retry }).click();
     await expect.poll(() => http).toBe(8);
     await expect.poll(() => ws).toBe(9);
     await expect(
@@ -279,39 +285,73 @@ for (const hasState of [true, false]) {
   });
 }
 
+const drawState = (number: number) => ({
+  revision: number,
+  appState: { event_id: "initial" },
+  numbers: [{ id: 1, number }],
+});
+
 test("shows paused updates offline and refreshes when the connection returns", async ({
   page,
   context,
 }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
   await page.clock.install();
   let sockets = 0;
   let closeFirst: (() => Promise<void>) | undefined;
-  const state = (number: number) => ({
-    revision: number,
-    appState: { event_id: "initial" },
-    numbers: [{ id: 1, number }],
-  });
-  await page.route("**/api/bingo/state", (route) => route.fulfill({ json: state(10) }));
+  await page.route("**/api/bingo/state", (route) => route.fulfill({ json: drawState(11) }));
   await page.routeWebSocket("**/api/bingo/socket", (socket) => {
     sockets++;
     if (sockets === 1) closeFirst = () => socket.close();
-    socket.send(JSON.stringify({ type: "state", state: state(sockets === 1 ? 11 : 12) }));
+    socket.send(JSON.stringify({ type: "state", state: drawState(sockets === 1 ? 11 : 12) }));
   });
   await page.goto("/");
   await expect(page.getByRole("main").getByText("11", { exact: true })).toBeVisible();
   await page.clock.fastForward(61_000);
   await context.setOffline(true);
+  const notice = page.getByRole("status");
+  await expect(notice).toContainText("最新の番号を確認できません");
+  await expect(notice).toContainText("会場のスクリーン");
+  await expect(notice).toContainText("通信が戻ると自動で更新します");
+  await expect(page.getByRole("button", { name: "もう一度試す" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "ヘルプ" })).toBeInViewport();
+  await expect(page.getByRole("main").getByText("11", { exact: true })).toBeInViewport();
   await closeFirst!();
-  const offline = page.getByText(/オフラインです/);
-  for (let i = 0; i < 20 && !(await offline.count()); i++) {
+  for (let i = 0; i < 20; i++) {
     await page.clock.fastForward(360_000);
   }
-  await expect(offline).toBeVisible();
+  await expect(notice).toBeVisible();
   expect(sockets).toBe(1);
+  await page.getByRole("button", { name: "Prizes" }).click();
+  await expect(notice).toContainText("景品の当選状況を確認できません");
+  await expect(notice).not.toContainText("スクリーン");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
   await context.setOffline(false);
   await expect(page.getByRole("main").getByText("12", { exact: true })).toBeVisible();
-  await expect(page.getByText(/Updates paused/)).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
   expect(sockets).toBe(2);
+});
+
+test("clears the notice when the original socket delivers a fresh number", async ({
+  page,
+  context,
+}) => {
+  let sendNumber: (number: number) => void;
+  await page.route("**/api/bingo/state", (route) => route.fulfill({ status: 503 }));
+  await page.routeWebSocket("**/api/bingo/socket", (socket) => {
+    sendNumber = (number) =>
+      socket.send(JSON.stringify({ type: "state", state: drawState(number) }));
+    sendNumber(11);
+  });
+  await page.goto("/");
+  await expect(page.getByText("11", { exact: true })).toBeVisible();
+  await context.setOffline(true);
+  await expect(page.getByRole("status")).toContainText("通信が戻ると自動で更新します");
+  await context.setOffline(false);
+  await expect(page.getByRole("status")).toContainText("最新の情報を確認しています");
+  sendNumber!(12);
+  await expect(page.getByText("12", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status")).toHaveCount(0);
 });
 
 test.describe("stamp picker", () => {

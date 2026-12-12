@@ -1,8 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import styles from "./Loading.module.css";
 
-const Loading = () => {
+const Loading = ({
+  label = "読み込み中…",
+  timeoutFallback,
+}: {
+  label?: string;
+  timeoutFallback?: ReactNode;
+}) => {
   const [timedOut, setTimedOut] = useState(false);
 
   useEffect(() => {
@@ -13,18 +19,20 @@ const Loading = () => {
   return (
     <div className={styles.loading}>
       {timedOut ? (
-        <div className={styles.error}>
-          <p role="alert">接続できません。通信環境を確認してください。</p>
-          <button
-            type="button"
-            className={styles.retryButton}
-            onClick={() => window.location.reload()}
-          >
-            再読み込み
-          </button>
-        </div>
+        (timeoutFallback ?? (
+          <div className={styles.error}>
+            <p role="alert">接続できません。通信環境を確認してください。</p>
+            <button
+              type="button"
+              className={styles.retryButton}
+              onClick={() => window.location.reload()}
+            >
+              再読み込み
+            </button>
+          </div>
+        ))
       ) : (
-        <output aria-live="polite">読み込み中…</output>
+        <output aria-live="polite">{label}</output>
       )}
     </div>
   );

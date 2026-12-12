@@ -5,6 +5,7 @@ import { BrowserRouter, Route, Routes } from "react-router";
 import { HomePage } from "@/features/user/home";
 import { PrizesPage } from "@/features/user/prizes";
 import { PublicSession } from "@/features/user/public-session";
+import { BingoLanguageProvider } from "@/utils/i18n/provider";
 import "@/styles/fonts.css";
 import "@/styles/user/globals.css";
 
@@ -26,7 +27,13 @@ function PublicApp() {
       <RouteMetadata />
       <AppErrorBoundary area="public">
         <Routes>
-          <Route element={<PublicSession />}>
+          <Route
+            element={
+              <BingoLanguageProvider>
+                <PublicSession />
+              </BingoLanguageProvider>
+            }
+          >
             <Route path="/" element={<HomePage />} />
             <Route path="/prizes" element={<PrizesPage />} />
           </Route>

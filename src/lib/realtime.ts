@@ -188,7 +188,9 @@ async function fetchState(
 export function useBingoState(view: "public" | "screen") {
   const [state, setState] = useState<BingoUnifiedState>(createEmptyState);
   const stateRef = useRef(state);
-  const [updatesStopped, setUpdatesStopped] = useState<"offline" | "exhausted" | null>(null);
+  const [updatesStopped, setUpdatesStopped] = useState<"offline" | "exhausted" | "checking" | null>(
+    null,
+  );
   const retry = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -236,6 +238,9 @@ export function useBingoState(view: "public" | "screen") {
       try {
         const snapshot = await fetchState(controller.signal, stateRef.current, etag, view);
         if (sequenceAtStart === socketStateSequence) {
+          if (active && navigator.onLine) {
+            setUpdatesStopped((current) => (current === "checking" ? null : current));
+          }
           if (snapshot.state === null) {
             etag = snapshot.etag ?? etag;
           } else if (applyState(snapshot.state, "authoritative")) {
@@ -270,9 +275,11 @@ export function useBingoState(view: "public" | "screen") {
     };
 
     const markSocketReady = (candidate: WebSocket) => {
-      if (socket !== candidate || socketReady) return;
+      if (socket !== candidate) return;
+      // A brief outage can leave the original socket open through recovery.
+      if (navigator.onLine) setUpdatesStopped(null);
+      if (socketReady) return;
       socketReady = true;
-      setUpdatesStopped(null);
       clearTimer(readyTimer);
       readyTimer = null;
       clearTimer(fallbackTimer);
@@ -434,8 +441,11 @@ export function useBingoState(view: "public" | "screen") {
       candidate.addEventListener("error", () => candidate.close());
     };
 
-    const restartRecovery = async () => {
-      setUpdatesStopped(null);
+    const restartRecovery = async (manual = false) => {
+      if (view === "public") {
+        if (!navigator.onLine) return;
+        setUpdatesStopped((current) => (manual || current ? "checking" : null));
+      }
       reconnectAttempt = 0;
       fallbackAttempt = 0;
       await requestSnapshot();
@@ -455,8 +465,9 @@ export function useBingoState(view: "public" | "screen") {
       )
         return;
       lastRetry = performance.now();
-      void restartRecovery();
+      void restartRecovery(true);
     };
+    const handleOffline = () => setUpdatesStopped("offline");
     const handleOnline = () => void restartRecovery();
     const handleVisibilityChange = () => {
       if (document.visibilityState !== "visible") return;
@@ -474,6 +485,10 @@ export function useBingoState(view: "public" | "screen") {
       connect();
     });
     window.addEventListener("online", handleOnline);
+    if (view === "public") {
+      window.addEventListener("offline", handleOffline);
+      if (!navigator.onLine) handleOffline();
+    }
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
@@ -487,6 +502,7 @@ export function useBingoState(view: "public" | "screen") {
       fetchController?.abort();
       socket?.close(1000, "page closed");
       window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [view]);

@@ -1,4 +1,13 @@
 export const en = {
+  connection: {
+    loading: "Loading…",
+    numbers: "The latest number is unavailable",
+    prizes: "Prize updates are unavailable",
+    offline: "This page will update when you’re back online.",
+    venue: "Check the screen at the venue for the latest number.",
+    retry: "Try again",
+    checking: "Checking for updates…",
+  },
   stamp: {
     daily_limit: "The daily stamp limit has been reached. Sending resumes at {{time}} (JST).",
     rate_limited: "Wait a moment before sending another stamp.",

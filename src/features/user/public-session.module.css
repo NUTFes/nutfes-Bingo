@@ -1,0 +1,67 @@
+.initial {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+}
+
+.notice {
+  box-sizing: border-box;
+  width: min(92%, 398px);
+  margin: 0 auto 20px;
+  padding: 14px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  background: light-dark(#fff7e5, #362c24);
+  color: light-dark(#543712, #fff2d7);
+  border: 1px solid light-dark(#f0cb88, #936e39);
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.icon {
+  color: light-dark(#995000, #ffcb71);
+}
+
+.notice strong {
+  display: block;
+  font-size: 16px;
+  line-height: 1.4;
+  margin-bottom: 4px;
+  text-wrap: balance;
+}
+
+.notice p {
+  margin: 0;
+}
+
+.notice button {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  background: var(--main-color);
+  color: var(--navigation-active-foreground-color);
+  border: none;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.notice button:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: -5px;
+}
+
+@media (min-height: 540px) {
+  .notice {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+}

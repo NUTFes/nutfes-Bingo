@@ -11,7 +11,7 @@ import ReactionsIcon from "@/components/user/icons/ReactionsIcon";
 import SettingsIcon from "@/components/user/icons/SettingsIcon";
 import { REACTION_IMAGES } from "@/types/bingo/constants";
 import type { AppStateRow } from "@/types/bingo/types";
-import { BingoLanguageProvider, useBingoLanguage } from "@/utils/i18n/provider";
+import { useBingoLanguage } from "@/utils/i18n/provider";
 import { openHttpsUrl } from "@/utils/url";
 
 import styles from "./Layout.module.css";
@@ -44,19 +44,19 @@ const stampTimeFormat = {
   en: new Intl.DateTimeFormat("en", stampTimeOptions),
 };
 
-interface InnerLayoutProps {
+interface LayoutProps {
   children: ReactNode;
   appState: AppStateRow;
   isSortedAscending?: boolean;
   setIsSortedAscending?: (value: boolean) => void;
 }
 
-function InnerLayout({
+export default function Layout({
   children,
   appState,
   isSortedAscending,
   setIsSortedAscending,
-}: InnerLayoutProps) {
+}: LayoutProps) {
   const isPrizePage = useMatch("/prizes") !== null;
   const { language, t } = useBingoLanguage();
 
@@ -66,7 +66,7 @@ function InnerLayout({
     setIsSortedAscending,
   );
   const { modalState } = interactions;
-  const { stamp } = usePublicSession();
+  const { stamp, notice } = usePublicSession();
   const { isReactionModalOpen, isSettingsModalOpen, isReachModalOpen, isSurveyModalOpen } =
     modalState;
   const { isReachIconVisible, isSortOrderActive, isDarkMode } = preferences;
@@ -196,21 +196,10 @@ function InnerLayout({
       </Suspense>
       <Header />
       <main className={styles.content} tabIndex={0} aria-label="ビンゴコンテンツ">
+        {notice}
         {children}
       </main>
       <NavigationBar isCentered={iconElements.length <= 3}>{iconElements}</NavigationBar>
     </div>
   );
 }
-
-interface LayoutProps extends InnerLayoutProps {}
-
-const Layout = (props: LayoutProps) => {
-  return (
-    <BingoLanguageProvider>
-      <InnerLayout {...props} />
-    </BingoLanguageProvider>
-  );
-};
-
-export default Layout;
