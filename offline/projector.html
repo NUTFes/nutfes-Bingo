@@ -461,6 +461,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           document.querySelector("#reset").disabled = called.length === 0;
         };
 
+        const isEditing = () => document.documentElement.classList.contains("editing");
         const setEditing = (editing) => {
           document.documentElement.classList.toggle("editing", editing);
           if (editing || !document.fullscreenElement) numberInput.focus();
@@ -511,7 +512,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         });
         document.addEventListener("fullscreenchange", () => {
           fullscreen.textContent = document.fullscreenElement ? "全画面を終了" : "全画面で投影";
-          setEditing(false);
+          // The first digit can open the controls before fullscreenchange fires.
+          if (!document.fullscreenElement || !isEditing()) setEditing(false);
         });
         showControls.addEventListener("click", () => setEditing(true));
         document.querySelector("#hide-controls").addEventListener("click", () => setEditing(false));
@@ -519,7 +521,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           if (
             !document.fullscreenElement ||
             resetDialog.open ||
-            document.documentElement.classList.contains("editing") ||
+            isEditing() ||
             event.altKey ||
             event.ctrlKey ||
             event.metaKey ||

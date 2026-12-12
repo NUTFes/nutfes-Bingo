@@ -46,6 +46,22 @@ test("projects offline, accepts keyboard draws and preserves the paper log order
   await expect(history).toHaveCount(0);
 });
 
+test("keeps the first digit typed before fullscreenchange fires", async ({ page }) => {
+  await page.goto(projector);
+  await page.evaluate(async () => {
+    const changed = new Promise((resolve) =>
+      document.addEventListener("fullscreenchange", resolve, { once: true }),
+    );
+    await document.documentElement.requestFullscreen();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "4", cancelable: true }));
+    await changed;
+  });
+  await expect(page.getByRole("spinbutton")).toBeFocused();
+  await page.keyboard.press("2");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#last-number")).toHaveText("42");
+});
+
 test("fits all 99 numbers on widescreen and 4:3 projectors without scrolling", async ({ page }) => {
   await page.goto(projector);
   await page.evaluate(() => {
