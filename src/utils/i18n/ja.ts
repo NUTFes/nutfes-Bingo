@@ -1,4 +1,11 @@
 export const ja = {
+  stamp: {
+    daily_limit: "スタンプの本日の上限に達しました。{{time}}（日本時間）から送信できます。",
+    rate_limited: "少し待ってからスタンプを送信してください。",
+    overloaded: "現在混み合っています。少し待ってからお試しください。",
+    sampled: "混雑のため、このスタンプは表示されませんでした。",
+    failed: "スタンプを送信できませんでした。",
+  },
   reachModal: {
     ariaLabel: "リーチ申告",
     title: "リーチですか？",

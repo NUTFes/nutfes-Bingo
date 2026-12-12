@@ -1,6 +1,6 @@
 # syntax=docker.io/docker/dockerfile:1
 
-FROM node:26.2.0-bookworm-slim@sha256:e89172f5e6154ba212269866bf3fbadbca8eb7901e10c0eccf08f2147bfae505 AS base
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS base
 
 WORKDIR /app
 RUN apt-get update \
@@ -9,8 +9,8 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 FROM base AS pnpm-base
-ADD --checksum=sha256:99c4be831ed231829895142d96793dbe75afc53795933aed8366e68dcce1e1b8 \
-  https://registry.npmjs.org/pnpm/-/pnpm-11.2.2.tgz /tmp/pnpm.tgz
+ADD --checksum=sha256:2910b640d6504f682a11b4b3bca9668ff812d41dd7a23cd1596944c44214db71 \
+  https://registry.npmjs.org/pnpm/-/pnpm-11.29.0.tgz /tmp/pnpm.tgz
 RUN mkdir -p /opt/pnpm \
   && tar -xzf /tmp/pnpm.tgz --strip-components=1 -C /opt/pnpm \
   && chmod 0755 /opt/pnpm/bin/pnpm.cjs \

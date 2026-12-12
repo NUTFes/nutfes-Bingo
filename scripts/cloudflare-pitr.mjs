@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, open, readFile, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import process from "node:process";
 
 const BOOKMARK_PATTERN = /^[A-Za-z0-9-]{16,256}$/;
 const EVENT_ID_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const RELEASE_SHA_PATTERN = /^[a-f0-9]{40}$/;
+const EMPTY_RECEIPT = Symbol("legacy empty receipt");
 const PLAN_MAX_AGE_MS = 15 * 60 * 1_000;
 const usage = `Usage:
   mise run recover -- prepare --target-time <ISO-8601> --access-jwt-file <mode-600-file> [--output <plan.json>]
@@ -173,22 +175,21 @@ if (command === "restore") {
     !BOOKMARK_PATTERN.test(plan.targetBookmark ?? "") ||
     !BOOKMARK_PATTERN.test(plan.currentBookmark ?? "") ||
     !Number.isFinite(planAge) ||
-    planAge < 0 ||
-    planAge > PLAN_MAX_AGE_MS
+    planAge < 0
   ) {
-    throw new Error("PITR plan is invalid or older than 15 minutes");
+    throw new Error("PITR plan is invalid");
   }
   if (process.env.CONFIRM_PITR !== plan.targetBookmark) {
     throw new Error(`Set CONFIRM_PITR=${plan.targetBookmark} after two-person review`);
   }
-  const output =
-    options.get("output") ?? `.cloudflare/recovery/pitr-${Date.now().toString(36)}.receipt.json`;
+  const output = options.get("output") ?? `${planPath}.receipt.json`;
   await scheduleAndRestart({
     output,
     targetBookmark: plan.targetBookmark,
     expectedCurrentBookmark: plan.currentBookmark,
     expectedRevision: plan.revision,
     expectedEventId: plan.eventId,
+    planExpiresAt: Date.parse(plan.preparedAt) + PLAN_MAX_AGE_MS,
     receipt: {
       schemaVersion: 1,
       command: "pitr-restore",
@@ -216,16 +217,10 @@ if (
 if (process.env.CONFIRM_PITR_UNDO !== sourceReceipt.undoBookmark) {
   throw new Error(`Set CONFIRM_PITR_UNDO=${sourceReceipt.undoBookmark} after two-person review`);
 }
-const health = await readHealth();
-const status = await readRecoveryStatus(health);
-const output =
-  options.get("output") ?? `.cloudflare/recovery/pitr-undo-${Date.now().toString(36)}.receipt.json`;
+const output = options.get("output") ?? `${sourceReceiptPath}.undo.json`;
 await scheduleAndRestart({
   output,
   targetBookmark: sourceReceipt.undoBookmark,
-  expectedCurrentBookmark: status.currentBookmark,
-  expectedRevision: status.revision,
-  expectedEventId: status.eventId,
   receipt: {
     schemaVersion: 1,
     command: "pitr-undo",
@@ -237,33 +232,91 @@ await scheduleAndRestart({
 });
 
 async function scheduleAndRestart(input) {
-  const reserved = await reservePrivateFile(input.output);
-  let health = await readHealth();
+  const reservationPath = `${input.output}.pending`;
+  const existing = await readOperationFile(input.output, input.receipt, { allowEmpty: true });
+  const legacyEmpty = existing === EMPTY_RECEIPT;
+  let receipt = legacyEmpty ? null : existing;
+  const reservation = await readOperationFile(reservationPath, input.receipt);
+  if (reservation === null && existing === null) assertPlanFresh(input);
+  // A retry with a different --output must not lose the original reservation.
+  const source = input.receipt.sourcePlan ?? input.receipt.sourceReceipt;
+  const outputRecord = { ...input.receipt, output: resolve(input.output) };
+  const recordPath = `${source}.operation.json`;
+  if (
+    (await readOperationFile(recordPath, outputRecord)) === null &&
+    !(await publishPrivateJson(recordPath, outputRecord)) &&
+    (await readOperationFile(recordPath, outputRecord)) === null
+  ) {
+    throw new Error("PITR output record disappeared during reservation");
+  }
+
+  if (receipt !== null) assertUndoBookmark(receipt);
+  if (receipt?.completedAt) {
+    if (reservation !== null) await removeIfPresent(reservationPath);
+    console.log(`PITR already completed. Keep ${input.output} for undo.`);
+    return;
+  }
+
+  // A failed read must not look like a schedule request with an unknown outcome.
+  const health = await readHealth();
   let status = await readRecoveryStatus(health);
-  let scheduled;
+  const expected = receipt ??
+    reservation ?? {
+      eventId: input.expectedEventId ?? status.eventId,
+      revision: input.expectedRevision ?? status.revision,
+      currentBookmark: input.expectedCurrentBookmark ?? status.currentBookmark,
+    };
+  if (
+    !EVENT_ID_PATTERN.test(expected.eventId ?? "") ||
+    !Number.isSafeInteger(expected.revision) ||
+    (receipt === null && !BOOKMARK_PATTERN.test(expected.currentBookmark ?? "")) ||
+    (input.expectedEventId !== undefined &&
+      (expected.eventId !== input.expectedEventId ||
+        expected.revision !== input.expectedRevision ||
+        (receipt === null && expected.currentBookmark !== input.expectedCurrentBookmark)))
+  ) {
+    throw new Error("PITR receipt or reservation does not match the confirmed state");
+  }
 
   if (status.recoveryPending) {
-    if (status.pendingTargetBookmark !== input.targetBookmark) {
-      await reserved.close();
-      throw new Error("Another PITR recovery is pending; the reserved receipt was left empty");
-    }
-    scheduled = {
-      eventId: status.eventId,
-      revision: status.revision,
-      targetBookmark: status.pendingTargetBookmark,
-      undoBookmark: status.pendingUndoBookmark,
-    };
-  } else {
-    if (
-      status.eventId !== input.expectedEventId ||
-      status.revision !== input.expectedRevision ||
-      status.currentBookmark !== input.expectedCurrentBookmark
-    ) {
-      await reserved.close();
+    assertMatchingPending(status, input, expected, receipt);
+  } else if (receipt === null) {
+    if (reservation !== null || legacyEmpty) {
       throw new Error(
-        "GameState changed after PITR confirmation; the reserved receipt was left empty",
+        "PITR outcome unknown: reservation exists without a pending recovery or receipt. GameState may already have restarted. Do not schedule again. Automatic undo is unavailable.",
       );
     }
+    if (
+      !matchesExpectedState(status, expected) ||
+      status.currentBookmark !== expected.currentBookmark
+    ) {
+      throw new Error("GameState changed after PITR confirmation");
+    }
+  }
+
+  if (reservation === null && existing === null) {
+    // Claim the output after preflight, before scheduling or adopting a pending restore.
+    const intent = { ...input.receipt, ...expected };
+    if (!(await publishPrivateJson(reservationPath, intent))) {
+      throw new Error(
+        "Another PITR invocation reserved this output. Resume with the same --output.",
+      );
+    }
+    // A concurrent invocation could have finished and removed its reservation during preflight.
+    try {
+      if ((await readOperationFile(input.output, input.receipt)) !== null) {
+        throw new Error("A PITR receipt appeared during preflight. Resume with the same --output.");
+      }
+      if (!status.recoveryPending) assertPlanFresh(input);
+    } catch (error) {
+      await removeIfPresent(reservationPath);
+      throw error;
+    }
+    console.log(`PITR receipt path: ${input.output}. Use the same --output to resume.`);
+  }
+
+  if (!status.recoveryPending && receipt === null) {
+    let scheduled;
     try {
       scheduled = (
         await request("/admin/api/recovery/schedule", {
@@ -271,65 +324,83 @@ async function scheduleAndRestart(input) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             targetBookmark: input.targetBookmark,
-            currentBookmark: input.expectedCurrentBookmark,
-            expectedRevision: input.expectedRevision,
+            currentBookmark: expected.currentBookmark,
+            expectedRevision: expected.revision,
           }),
         })
       ).data;
     } catch (error) {
-      health = await readHealth();
-      status = await readRecoveryStatus(health);
-      if (
-        !status.recoveryPending ||
-        status.pendingTargetBookmark !== input.targetBookmark ||
-        !BOOKMARK_PATTERN.test(status.pendingUndoBookmark ?? "")
-      ) {
-        await reserved.close();
-        throw error;
+      status = await readRecoveryStatus(await readHealth());
+      if (!status.recoveryPending) {
+        throw new Error(
+          "PITR outcome unknown after schedule. Preserve the reservation and do not schedule again.",
+          { cause: error },
+        );
       }
-      scheduled = {
-        eventId: status.eventId,
-        revision: status.revision,
-        targetBookmark: status.pendingTargetBookmark,
-        undoBookmark: status.pendingUndoBookmark,
-      };
+      assertMatchingPending(status, input, expected, receipt);
+    }
+    if (!status.recoveryPending) {
+      if (
+        !scheduled ||
+        !matchesExpectedState(scheduled, expected) ||
+        scheduled.targetBookmark !== input.targetBookmark ||
+        !BOOKMARK_PATTERN.test(scheduled.undoBookmark ?? "")
+      ) {
+        throw new Error("PITR scheduling did not return a usable undo bookmark");
+      }
+      status = { ...status, recoveryPending: true, pendingUndoBookmark: scheduled.undoBookmark };
     }
   }
 
-  if (
-    scheduled?.eventId !== input.expectedEventId ||
-    scheduled?.targetBookmark !== input.targetBookmark ||
-    !BOOKMARK_PATTERN.test(scheduled?.undoBookmark ?? "")
-  ) {
-    await reserved.close();
-    throw new Error("PITR scheduling did not return a usable undo bookmark");
+  if (receipt === null) {
+    const scheduledReceipt = {
+      ...input.receipt,
+      eventId: expected.eventId,
+      revision: expected.revision,
+      undoBookmark: status.pendingUndoBookmark,
+      scheduledAt: new Date().toISOString(),
+    };
+    assertUndoBookmark(scheduledReceipt);
+    // Old CLIs reserved a zero-byte output. Only a matching remote reservation
+    // can supply its undo bookmark. Never overwrite a nonempty receipt.
+    const replace =
+      legacyEmpty &&
+      (await readOperationFile(input.output, input.receipt, { allowEmpty: true })) ===
+        EMPTY_RECEIPT;
+    if (await publishPrivateJson(input.output, scheduledReceipt, { replace })) {
+      receipt = scheduledReceipt;
+    } else {
+      receipt = await readOperationFile(input.output, input.receipt);
+      if (
+        receipt?.undoBookmark !== scheduledReceipt.undoBookmark ||
+        !matchesExpectedState(receipt, expected)
+      ) {
+        throw new Error("PITR receipt does not match the pending recovery");
+      }
+    }
   }
 
-  const receipt = {
-    ...input.receipt,
-    eventId: scheduled.eventId,
-    revision: scheduled.revision,
-    undoBookmark: scheduled.undoBookmark,
-    scheduledAt: new Date().toISOString(),
-  };
-  await writeReservedJson(reserved, receipt);
-  console.log(`Undo bookmark saved in ${input.output}; restarting GameState.`);
-
-  try {
-    await request("/admin/api/recovery/restart", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targetBookmark: input.targetBookmark }),
-    });
-  } catch (error) {
-    console.log(
-      `Restart request disconnected as expected: ${error instanceof Error ? error.message : String(error)}`,
-    );
+  if (receipt.completedAt) return;
+  if (status.recoveryPending) {
+    // Another invocation may have published the receipt just before this one read it.
+    await syncDirectory(dirname(input.output));
+    console.log(`Undo bookmark saved in ${input.output}; restarting GameState.`);
+    try {
+      await request("/admin/api/recovery/restart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetBookmark: input.targetBookmark }),
+      });
+    } catch (error) {
+      console.log(
+        `Restart request ended: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   const deadline = Date.now() + 60_000;
-  let restored = null;
-  while (Date.now() < deadline) {
+  let restored = status.recoveryPending ? null : health;
+  while (restored === null && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     try {
       const candidate = await readHealth();
@@ -344,15 +415,46 @@ async function scheduleAndRestart(input) {
   if (restored === null) {
     throw new Error(`GameState did not become ready after PITR. Keep receipt ${input.output}`);
   }
-  await rewritePrivateJson(input.output, {
-    ...receipt,
-    completedAt: new Date().toISOString(),
-    restoredEventId: restored.eventId,
-    restoredRevision: restored.revision,
-  });
+  await publishPrivateJson(
+    input.output,
+    {
+      ...receipt,
+      completedAt: new Date().toISOString(),
+      restoredEventId: restored.eventId,
+      restoredRevision: restored.revision,
+    },
+    { replace: true },
+  );
+  await removeIfPresent(reservationPath);
   console.log(
     `PITR completed at event ${restored.eventId}, revision ${restored.revision}. Keep ${input.output} for undo.`,
   );
+}
+
+function assertPlanFresh(input) {
+  if (input.planExpiresAt !== undefined && Date.now() > input.planExpiresAt) {
+    throw new Error("PITR plan is older than 15 minutes; prepare a new plan to schedule recovery");
+  }
+}
+
+function assertUndoBookmark(receipt) {
+  if (!BOOKMARK_PATTERN.test(receipt.undoBookmark ?? "")) {
+    throw new Error("PITR receipt does not contain a usable undo bookmark");
+  }
+}
+
+function matchesExpectedState(status, expected) {
+  return status.eventId === expected.eventId && status.revision === expected.revision;
+}
+
+function assertMatchingPending(status, input, expected, receipt) {
+  if (
+    !matchesExpectedState(status, expected) ||
+    status.pendingTargetBookmark !== input.targetBookmark ||
+    (receipt !== null && status.pendingUndoBookmark !== receipt.undoBookmark)
+  ) {
+    throw new Error("Pending PITR recovery does not match this operation");
+  }
 }
 
 async function assertPrivateFile(path, label) {
@@ -367,27 +469,73 @@ async function readPrivateJson(path, label) {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
-async function reservePrivateFile(path) {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const handle = await open(path, "wx", 0o600);
-  await chmod(path, 0o600);
-  return handle;
-}
-
-async function writeReservedJson(handle, value) {
-  await handle.truncate(0);
-  await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
-  await handle.sync();
-  await handle.close();
+async function readOperationFile(path, operation, { allowEmpty = false } = {}) {
+  try {
+    await assertPrivateFile(path, "PITR receipt or reservation");
+    const contents = await readFile(path, "utf8");
+    if (allowEmpty && contents.length === 0) return EMPTY_RECEIPT;
+    const record = JSON.parse(contents);
+    if (
+      record === null ||
+      !Object.entries(operation).every(([key, value]) => record[key] === value)
+    ) {
+      throw new Error(`PITR output belongs to a different operation: ${path}`);
+    }
+    return record;
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 async function createPrivateJson(path, value) {
-  const handle = await reservePrivateFile(path);
-  await writeReservedJson(handle, value);
+  if (!(await publishPrivateJson(path, value)))
+    throw new Error(`PITR output already exists: ${path}`);
 }
 
-async function rewritePrivateJson(path, value) {
-  const handle = await open(path, "r+", 0o600);
-  await writeReservedJson(handle, value);
-  await chmod(path, 0o600);
+async function publishPrivateJson(path, value, { replace = false } = {}) {
+  const directory = dirname(path);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    if (replace) {
+      await rename(temporary, path);
+    } else {
+      // Publish an initial record only if no other invocation owns this path.
+      try {
+        await link(temporary, path);
+      } catch (error) {
+        if (error?.code === "EEXIST") return false;
+        throw error;
+      }
+    }
+    await syncDirectory(directory);
+    return true;
+  } finally {
+    await removeIfPresent(temporary);
+  }
+}
+
+async function syncDirectory(path) {
+  const handle = await open(path, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function removeIfPresent(path) {
+  try {
+    await unlink(path);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
 }

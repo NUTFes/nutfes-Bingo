@@ -15,6 +15,9 @@ export default defineConfig({
           directory: assetsDirectory,
         },
         bindings: {
+          ACCESS_TEAM_DOMAIN: "https://test-team.cloudflareaccess.com",
+          ACCESS_AUD: "test-admin-audience",
+          SCREEN_ACCESS_AUD: "test-screen-audience",
           LOCAL_ADMIN_BYPASS: "true",
           LOCAL_SCREEN_BYPASS: "true",
           LOCAL_TURNSTILE_TEST_MODE: "false",
