@@ -1,17 +1,15 @@
 import { clsx } from "clsx";
-import type { ReactNode, Ref } from "react";
+import type { ReactNode } from "react";
 import styles from "./NavigationBar.module.css";
 
 interface NavigationBarProps {
   children: ReactNode;
   isCentered: boolean;
-  ref?: Ref<HTMLDivElement>;
 }
 
-const NavigationBar = ({ children, isCentered, ref }: NavigationBarProps) => {
+const NavigationBar = ({ children, isCentered }: NavigationBarProps) => {
   return (
     <div
-      ref={ref}
       className={clsx(styles.navigationBar, {
         [styles.center]: isCentered,
       })}

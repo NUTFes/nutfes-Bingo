@@ -301,6 +301,19 @@ describe("Durable Object state", () => {
 });
 
 describe("ReactionHub durable state", () => {
+  it("allocates consecutive IDs from the first stamp across eviction", async () => {
+    const hub = env.REACTION_HUB.getByName("first-stamp");
+    await expect(hub.submitStamp("a".repeat(64), "good")).resolves.toMatchObject({
+      accepted: true,
+      stamp: { id: 1 },
+    });
+    await evictDurableObject(hub);
+    await expect(hub.submitStamp("b".repeat(64), "heart")).resolves.toMatchObject({
+      accepted: true,
+      stamp: { id: 2 },
+    });
+  });
+
   it("includes the next JST midnight in the public daily-limit response", async () => {
     const reactions = env.REACTION_HUB.getByName("reactions");
     await runInDurableObject(reactions, (_instance, ctx) => {
@@ -381,7 +394,7 @@ describe("ReactionHub durable state", () => {
     const retryAt = new Date(fixedNowMs + 12 * 60 * 60 * 1_000).toISOString();
     expect(result.limited).toEqual({ accepted: false, reason: "daily_limit", retryAt });
     expect(result.cachedLimit).toEqual(result.limited);
-    await runInDurableObject(reactions, async (instance) => {
+    await runInDurableObject(reactions, async (instance, ctx) => {
       const actualDateNow = Date.now;
       Date.now = () => Date.parse(retryAt);
       try {
@@ -389,6 +402,9 @@ describe("ReactionHub durable state", () => {
           accepted: true,
           stamp: { id: 42_002 },
         });
+        expect(
+          ctx.storage.sql.exec("SELECT daily_count, next_id FROM reaction_state").one(),
+        ).toEqual({ daily_count: 1, next_id: 42_003 });
       } finally {
         Date.now = actualDateNow;
       }
@@ -684,6 +700,24 @@ describe("admin authorization and mutations", () => {
     });
   });
 
+  it("rejects reuse of a retired event ID without clearing the current event", async () => {
+    const game = env.GAME_STATE.getByName("retired-event");
+    await game.startAnnualEvent("admin@example.com", 0, "initial", "festival");
+    await game.createNumber("admin@example.com", 42);
+    const before = await game.getState();
+    await evictDurableObject(game);
+    await runInDurableObject(game, async (instance) => {
+      await expect(
+        instance.startAnnualEvent("admin@example.com", before.revision, "festival", "INITIAL"),
+      ).rejects.toThrow(/過去に使用していない/);
+    });
+    await expect(game.getState()).resolves.toMatchObject({
+      revision: before.revision,
+      appState: before.appState,
+      numbers: before.numbers,
+    });
+  });
+
   it("does not expose removed generation and logical snapshot routes", async () => {
     for (const path of [
       "/admin/api/snapshots",
@@ -905,7 +939,10 @@ describe("Hibernation WebSockets", () => {
         expect(publicResponse.status).toBe(101);
         const publicSocket = publicResponse.webSocket as WebSocket;
         publicSocket.accept();
-        await expect(nextMessage(publicSocket)).resolves.toMatchObject({ type: "state" });
+        await expect(nextMessage(publicSocket)).resolves.toMatchObject({
+          type: "state",
+          state: { prizes: expect.any(Array) },
+        });
         publicSockets.push(publicSocket);
       }
 
@@ -1051,6 +1088,66 @@ describe("Hibernation WebSockets", () => {
       }
     }
   }, 20_000);
+
+  for (const type of ["state", "reach", "stamp"] as const) {
+    it(`checks expiry before sending ${type} even when the alarm has not run`, async () => {
+      const game = env.GAME_STATE.getByName(`expiry-${type}`);
+      const hub = env.REACTION_HUB.getByName("expiry-stamp");
+      const stub = type === "stamp" ? hub : game;
+      const tag = type === "stamp" ? "stamps" : "screen";
+      const connect = async () => {
+        const response = await stub.fetch("http://internal/socket", {
+          headers: {
+            Upgrade: "websocket",
+            "X-Bingo-View": "screen",
+            [SCREEN_EXPIRATION_HEADER]: String(Date.now() + 60_000),
+          },
+        });
+        const client = response.webSocket!;
+        client.accept();
+        const initial = await nextMessage(client);
+        if (type !== "stamp") {
+          expect(initial).toMatchObject({ type: "state", state: { numbers: [] } });
+          expect(initial.state).not.toHaveProperty("prizes");
+        }
+        return client;
+      };
+      const expired = await connect();
+      // Mark the first connection without relying on getWebSockets ordering.
+      await runInDurableObject(stub, (_instance, ctx) => {
+        const socket = ctx.getWebSockets(tag)[0]!;
+        socket.serializeAttachment({ ...socket.deserializeAttachment(), expireBeforeSend: true });
+      });
+      const live = await connect();
+      try {
+        await runInDurableObject(stub, (_instance, ctx) => {
+          for (const socket of ctx.getWebSockets(tag)) {
+            const attachment = socket.deserializeAttachment();
+            if (attachment.expireBeforeSend) {
+              socket.serializeAttachment({ ...attachment, expires_at: Date.now() });
+            }
+          }
+        });
+        const unexpected = vi.fn();
+        expired.addEventListener("message", unexpected);
+        const closed = nextClose(expired);
+        const received = nextMessage(live);
+        if (type === "stamp") await hub.submitStamp("a".repeat(64), "good");
+        else if (type === "reach") await game.recordPublicReach("a".repeat(64), "initial");
+        else await game.createNumber("admin@example.com", 42);
+        const [frame, close] = await Promise.all([received, closed]);
+        expect(close.code).toBe(1012);
+        expect(unexpected).not.toHaveBeenCalled();
+        expect(frame.type).toBe(type);
+        if (type === "state") {
+          expect(frame.state).toMatchObject({ numbers: [{ number: 42 }] });
+          expect(frame.state).not.toHaveProperty("prizes");
+        }
+      } finally {
+        await Promise.all([closeSocket(expired), closeSocket(live)]);
+      }
+    });
+  }
 
   it("hard-closes venue sockets after their authorization window", async () => {
     const stateResponse = await SELF.fetch("http://localhost/screen/api/socket", {

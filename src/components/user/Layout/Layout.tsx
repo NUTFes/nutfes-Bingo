@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense } from "react";
 import type { ReactNode, SetStateAction } from "react";
 import { useMatch } from "react-router";
 
@@ -65,10 +65,8 @@ function InnerLayout({
     appState.event_id,
     setIsSortedAscending,
   );
-  const [navBarHeight, setNavBarHeight] = useState<string>();
   const { modalState } = interactions;
   const { stamp } = usePublicSession();
-  const navRef = useRef<HTMLDivElement>(null);
   const { isReactionModalOpen, isSettingsModalOpen, isReachModalOpen, isSurveyModalOpen } =
     modalState;
   const { isReachIconVisible, isSortOrderActive, isDarkMode } = preferences;
@@ -89,13 +87,6 @@ function InnerLayout({
       typeof value === "function" ? value(modalState.isSurveyModalOpen) : value,
     );
   const position = isReachIconVisible ? "29%" : "50%";
-
-  useLayoutEffect(() => {
-    if (navRef.current) {
-      const navHeight = navRef.current.getBoundingClientRect().height;
-      setNavBarHeight(navHeight.toString());
-    }
-  }, []);
 
   const stampStatus =
     stamp.notice?.kind === "daily_limit"
@@ -165,7 +156,6 @@ function InnerLayout({
         {isReactionModalOpen && (
           <ReactionStampModal
             position={position}
-            height={navBarHeight}
             images={[...REACTION_IMAGES]}
             disabled={stamp.disabled}
             activeName={stamp.activeName ?? undefined}
@@ -208,9 +198,7 @@ function InnerLayout({
       <main className={styles.content} tabIndex={0} aria-label="ビンゴコンテンツ">
         {children}
       </main>
-      <NavigationBar ref={navRef} isCentered={iconElements.length <= 3}>
-        {iconElements}
-      </NavigationBar>
+      <NavigationBar isCentered={iconElements.length <= 3}>{iconElements}</NavigationBar>
     </div>
   );
 }

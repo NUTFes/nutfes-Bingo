@@ -4,7 +4,7 @@
 }
 
 .bubble {
-  bottom: var(--stamp-bottom);
+  bottom: calc(var(--navigation-bar-height) + clamp(48px, 10vw, 64px));
   width: 87.5vw;
   min-height: 50.9vw;
   position: fixed;
@@ -281,11 +281,11 @@
 
 @media (orientation: landscape) and (max-height: 480px) {
   .bubble {
-    bottom: calc(var(--stamp-navbar-height, 70px) + 8px);
+    bottom: calc(var(--navigation-bar-height) + 8px);
     width: min(92vw, 520px);
     max-width: none;
     min-height: 0;
-    max-height: calc(100dvh - var(--stamp-navbar-height, 70px) - 16px);
+    max-height: calc(100dvh - var(--navigation-bar-height) - 16px);
     overflow-y: auto;
     border-width: 3px;
     border-radius: 12px;

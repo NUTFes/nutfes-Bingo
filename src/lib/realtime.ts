@@ -188,7 +188,7 @@ async function fetchState(
 export function useBingoState(view: "public" | "screen") {
   const [state, setState] = useState<BingoUnifiedState>(createEmptyState);
   const stateRef = useRef(state);
-  const [updatesStopped, setUpdatesStopped] = useState(false);
+  const [updatesStopped, setUpdatesStopped] = useState<"offline" | "exhausted" | null>(null);
   const retry = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -272,7 +272,7 @@ export function useBingoState(view: "public" | "screen") {
     const markSocketReady = (candidate: WebSocket) => {
       if (socket !== candidate || socketReady) return;
       socketReady = true;
-      setUpdatesStopped(false);
+      setUpdatesStopped(null);
       clearTimer(readyTimer);
       readyTimer = null;
       clearTimer(fallbackTimer);
@@ -297,7 +297,10 @@ export function useBingoState(view: "public" | "screen") {
         view === "screen" && fallbackAttempt >= MAX_FALLBACK_ATTEMPTS;
       if (fallbackAttempt >= MAX_FALLBACK_ATTEMPTS && !isLongTailScreenRecovery) {
         fallbackTimer = null;
-        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS && !socket) setUpdatesStopped(true);
+        if (!socket) {
+          if (navigator.onLine === false) setUpdatesStopped("offline");
+          else if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) setUpdatesStopped("exhausted");
+        }
         return;
       }
       const baseInterval =
@@ -432,7 +435,7 @@ export function useBingoState(view: "public" | "screen") {
     };
 
     const restartRecovery = async () => {
-      setUpdatesStopped(false);
+      setUpdatesStopped(null);
       reconnectAttempt = 0;
       fallbackAttempt = 0;
       await requestSnapshot();

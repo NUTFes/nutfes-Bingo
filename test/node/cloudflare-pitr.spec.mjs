@@ -33,6 +33,7 @@ globalThis.fetch = async (url, init) => {
     case "/api/ready":
       return Response.json({ ...status, status: "ok", releaseSha: ${JSON.stringify(releaseSha)} });
     case "/admin/api/recovery":
+      if (process.env.PITR_TEST_CRASH === "status") return new Response(null, { status: 503 });
       return Response.json({ data: { ...status,
         currentBookmark: ${JSON.stringify(currentBookmark)},
         pitrEarliestAt: "2026-01-01T00:00:00Z",
@@ -97,6 +98,7 @@ function setup(t) {
   return {
     cwd,
     json,
+    write,
     expirePlan: () => plan(16 * 60 * 1_000),
     run(command, crash = "", output = "output.json") {
       const source = command === "restore" ? ["--plan", "plan.json"] : ["--receipt", "source.json"];
@@ -131,6 +133,59 @@ function setup(t) {
 }
 
 const posix = { skip: process.platform === "win32" };
+
+for (const command of ["restore", "undo"]) {
+  test(`${command} retries a failed status check before scheduling`, posix, (t) => {
+    const fixture = setup(t);
+    const failed = fixture.run(command, "status");
+    assert.match(failed.stderr, /returned 503/);
+    assert.equal(fixture.json("remote.json").schedules, 0);
+    assert.throws(() => fixture.json("output.json.pending"), { code: "ENOENT" });
+    const retry = fixture.run(command);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(fixture.json("remote.json").schedules, 1);
+    assert.equal(fixture.json("remote.json").restarts, 1);
+  });
+
+  test(
+    `${command} recovers a legacy empty receipt only with a matching reservation`,
+    posix,
+    (t) => {
+      const fixture = setup(t);
+      fixture.write("output.json", "");
+      const remote = fixture.json("remote.json");
+      assert.match(fixture.run(command).stderr, /outcome unknown/);
+      assert.deepEqual(fixture.json("remote.json"), remote);
+      const pending = { ...remote, pending: true, schedules: 1, target: "another-bookmark-001" };
+      fixture.write("remote.json", JSON.stringify(pending));
+      assert.match(fixture.run(command).stderr, /does not match/);
+      assert.deepEqual(fixture.json("remote.json"), pending);
+      assert.equal(statSync(join(fixture.cwd, "output.json")).size, 0);
+      fixture.write("remote.json", JSON.stringify({ ...pending, target: targetBookmark }));
+      fixture.expirePlan();
+      const result = fixture.run(command);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fixture.json("output.json").undoBookmark, undoBookmark);
+      assert.equal(fixture.json("remote.json").schedules, 1);
+      assert.equal(fixture.json("remote.json").restarts, 1);
+    },
+  );
+}
+
+test("never replaces a corrupt nonempty receipt", posix, (t) => {
+  const fixture = setup(t);
+  const pending = {
+    ...fixture.json("remote.json"),
+    pending: true,
+    schedules: 1,
+    target: targetBookmark,
+  };
+  fixture.write("remote.json", JSON.stringify(pending));
+  fixture.write("output.json", "{");
+  assert.notEqual(fixture.run("restore").status, 0);
+  assert.equal(readFileSync(join(fixture.cwd, "output.json"), "utf8"), "{");
+  assert.deepEqual(fixture.json("remote.json"), pending);
+});
 
 test("an expired plan resumes an existing reservation without scheduling twice", posix, (t) => {
   const fixture = setup(t);

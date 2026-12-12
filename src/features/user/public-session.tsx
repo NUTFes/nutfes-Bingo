@@ -33,9 +33,13 @@ export function PublicSession() {
           }}
         >
           更新が停止しています / Updates paused{" "}
-          <button type="button" onClick={() => retry.current()}>
-            再試行 / Retry
-          </button>
+          {updatesStopped === "offline" ? (
+            <span>オフラインです。接続後に自動で再開します / Reconnecting when online</span>
+          ) : (
+            <button type="button" onClick={() => retry.current()}>
+              再試行 / Retry
+            </button>
+          )}
         </aside>
       )}
       {state.appState.event_id !== "" ? <Outlet context={{ state, stamp }} /> : <Loading />}

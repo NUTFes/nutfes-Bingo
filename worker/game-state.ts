@@ -63,6 +63,12 @@ const PITR_PENDING_AT_KEY = "pitr_pending_at";
 const PITR_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000;
 const PITR_BOOKMARK_PATTERN = /^[A-Za-z0-9-]{16,256}$/;
 
+function stateForView(state: BingoUnifiedState, view: StateView) {
+  if (view === "public") return state;
+  const { revision, numbers, appState, latestReachLog, serverTime } = state;
+  return { revision, numbers, appState, latestReachLog, serverTime };
+}
+
 export class GameState extends DurableObject<Env> {
   private cachedSnapshot: CachedSnapshot | null = null;
   private publicSockets: Set<WebSocket> | null = null;
@@ -98,12 +104,7 @@ export class GameState extends DurableObject<Env> {
       throw error;
     }));
     if (ifNoneMatch(validator, etag)) return { etag, state: null };
-    const serverTime = new Date().toISOString();
-    if (view === "screen") {
-      const { revision, numbers, appState, latestReachLog } = state;
-      return { etag, state: { revision, numbers, appState, latestReachLog, serverTime } };
-    }
-    return { etag, state: { ...state, serverTime } };
+    return { etag, state: stateForView({ ...state, serverTime: new Date().toISOString() }, view) };
   }
 
   async getStatus(): Promise<{
@@ -329,8 +330,11 @@ export class GameState extends DurableObject<Env> {
     if (currentEventId !== expectedEventId) {
       conflictProblem("イベント確認後にイベントIDが変更されています。再読み込みしてください。");
     }
-    if (newEventId === currentEventId) {
-      conflictProblem("新しいイベントIDを指定してください。");
+    if (
+      newEventId === currentEventId ||
+      this.readMetadata(`retired_event:${newEventId}`) !== null
+    ) {
+      conflictProblem("過去に使用していない新しいイベントIDを指定してください。");
     }
 
     return this.runAdminMutation(
@@ -339,6 +343,12 @@ export class GameState extends DurableObject<Env> {
       { previousEventId: currentEventId, eventId: newEventId },
       () => {
         const now = new Date().toISOString();
+        // Public reach confirmations persist by event ID in participant browsers.
+        this.ctx.storage.sql.exec(
+          "INSERT INTO game_metadata (key, value) VALUES (?, ?)",
+          `retired_event:${currentEventId}`,
+          now,
+        );
         this.ctx.storage.sql.exec("DELETE FROM numbers");
         this.ctx.storage.sql.exec("DELETE FROM prizes");
         this.ctx.storage.sql.exec("DELETE FROM reach_logs");
@@ -681,7 +691,7 @@ export class GameState extends DurableObject<Env> {
     if (view === "screen") await scheduleScreenSocketExpiration(this.ctx, "screen");
     const initialMessage: StateSocketMessage = {
       type: "state",
-      state: this.readState(),
+      state: stateForView(this.readState(), view),
     };
     if (view === "public" || isScreenSocketAuthorized(server)) {
       safeSend(server, JSON.stringify(initialMessage));
@@ -1022,14 +1032,15 @@ export class GameState extends DurableObject<Env> {
   }
 
   private broadcastState(): void {
-    const socketMessage: StateSocketMessage = {
-      type: "state",
-      state: this.readState(),
-    };
-    const message = JSON.stringify(socketMessage);
-    for (const socket of this.ctx.getWebSockets("public")) safeSend(socket, message);
-    for (const socket of this.ctx.getWebSockets("screen")) {
-      if (isScreenSocketAuthorized(socket)) safeSend(socket, message);
+    const state = this.readState();
+    for (const view of ["public", "screen"] as const) {
+      const sockets = this.ctx.getWebSockets(view);
+      if (sockets.length === 0) continue;
+      const frame: StateSocketMessage = { type: "state", state: stateForView(state, view) };
+      const message = JSON.stringify(frame);
+      for (const socket of sockets) {
+        if (view === "public" || isScreenSocketAuthorized(socket)) safeSend(socket, message);
+      }
     }
   }
 

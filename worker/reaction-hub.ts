@@ -15,12 +15,6 @@ import {
   scheduleScreenSocketExpiration,
 } from "./screen-socket-expiration";
 
-type ReactionStateSqlRow = {
-  day: string;
-  daily_count: number;
-  next_id: number;
-};
-
 type StampSocketAttachment = {
   kind: "stamps";
   expires_at: number;
@@ -82,25 +76,26 @@ export class ReactionHub extends DurableObject<Env> {
     }
 
     const day = jstCalendarDay(nowMs);
-    this.ensureState();
-    const persisted = this.ctx.storage.transactionSync(() => {
-      const state = this.readStateRow();
-      const currentCount = state.day === day ? state.daily_count : 0;
-      if (currentCount >= STAMP_DAILY_LIMIT) return null;
-      return this.ctx.storage.sql
-        .exec<{ stamp_id: number; daily_count: number }>(
-          "UPDATE reaction_state SET day = ?, daily_count = ?, next_id = next_id + 1 " +
-            "WHERE id = 1 RETURNING next_id - 1 AS stamp_id, daily_count",
-          day,
-          currentCount + 1,
-        )
-        .one();
-    });
-    if (persisted === null || persisted.daily_count === STAMP_DAILY_LIMIT) {
+    // One atomic write initializes the counter, rolls over at JST midnight,
+    // and allocates an ID only for an accepted stamp.
+    const persisted = this.ctx.storage.sql
+      .exec<{ stamp_id: number; daily_count: number }>(
+        `INSERT INTO reaction_state (id, day, daily_count, next_id) VALUES (1, ?, 1, 2)
+         ON CONFLICT(id) DO UPDATE SET
+           day = excluded.day,
+           daily_count = CASE WHEN day = excluded.day THEN daily_count + 1 ELSE 1 END,
+           next_id = next_id + 1
+         WHERE day <> excluded.day OR daily_count < ?
+         RETURNING next_id - 1 AS stamp_id, daily_count`,
+        day,
+        STAMP_DAILY_LIMIT,
+      )
+      .toArray()[0];
+    if (persisted === undefined || persisted.daily_count === STAMP_DAILY_LIMIT) {
       this.dailyLimitUntil =
         (Math.floor((nowMs + JST_OFFSET_MS) / DAY_MS) + 1) * DAY_MS - JST_OFFSET_MS;
     }
-    if (persisted === null) {
+    if (persisted === undefined) {
       return {
         accepted: false,
         reason: "daily_limit",
@@ -132,7 +127,6 @@ export class ReactionHub extends DurableObject<Env> {
     if (expiresAt === null) {
       return Response.json({ error: "会場画面の認証が必要です。" }, { status: 401 });
     }
-    this.ensureState();
     if (this.ctx.getWebSockets("stamps").length >= MAX_SCREEN_SOCKETS) {
       return capacityResponse("リアクション配信の接続上限に達しています。");
     }
@@ -185,25 +179,6 @@ export class ReactionHub extends DurableObject<Env> {
     `);
   }
 
-  private ensureState(): void {
-    const existing = this.ctx.storage.sql
-      .exec<{ id: number }>("SELECT id FROM reaction_state WHERE id = 1")
-      .toArray()[0];
-    if (existing !== undefined) return;
-    this.ctx.storage.sql.exec(
-      "INSERT INTO reaction_state (id, day, daily_count, next_id) VALUES (1, ?, 0, 1)",
-      jstCalendarDay(),
-    );
-  }
-
-  private readStateRow(): ReactionStateSqlRow {
-    return this.ctx.storage.sql
-      .exec<ReactionStateSqlRow>(
-        "SELECT day, daily_count, next_id FROM reaction_state WHERE id = 1",
-      )
-      .one();
-  }
-
   private pruneClientRateLimits(nowMs: number): void {
     if (this.lastAcceptedByClient.size <= 2_000) return;
     const targetSize = 1_500;
@@ -216,7 +191,7 @@ export class ReactionHub extends DurableObject<Env> {
   }
 }
 
-function jstCalendarDay(timestampMs = Date.now()): string {
+function jstCalendarDay(timestampMs: number): string {
   return new Date(timestampMs + JST_OFFSET_MS).toISOString().slice(0, 10);
 }
 

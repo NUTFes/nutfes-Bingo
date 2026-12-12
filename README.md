@@ -50,14 +50,15 @@ pnpm fmt:check
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm doctor
+pnpm test:pitr  # POSIX環境
+pnpm run doctor
 pnpm knip
 mise run cloudflare:check
 ```
 
 `pnpm test`はWorkers Vitest runtimeでWorker、SQLite Durable Objects、R2、WebSocket、Access、Turnstileを検査します。`mise run cloudflare:check`はDockerでのclient/Worker build、binding type freshness、Wrangler dry-run、Free plan bundle上限、Worker startup profileを確認します。
 
-開発toolchainのHigh advisory対策は`pnpm-workspace.yaml`のoverrideと`pnpm-lock.yaml`で管理します。現在は`fast-uri`、`undici` v7、`brace-expansion`を修正版へ固定し、`minimumReleaseAge`と`trustPolicy: no-downgrade`は維持しています。release gateの監査を無効化したりseverity閾値を下げたりせず、依存の修正後に再実行してください。
+開発toolchainのHigh advisory対策は`pnpm-workspace.yaml`のoverrideと`pnpm-lock.yaml`で管理します。`cross-spawn`や`ws`などの推移依存を修正版へ固定し、`minimumReleaseAge`と`trustPolicy: no-downgrade`は維持しています。release gateの監査を無効化したりseverity閾値を下げたりせず、依存の修正後に再実行してください。
 
 ### ブラウザE2EとLighthouse CI
 
@@ -73,7 +74,7 @@ pnpm test:e2e:report
 
 両commandは既存のDocker production previewを`http://localhost:8788`で自動起動・終了します。port 8788を空け、E2Eと性能計測は順番に実行してください。既存サーバーや任意のremote URLは使いません。毎回新しいcontainerのtmpfsにDO/R2の状態を作り、通常開発の`.wrangler`や本番データには触れません。build用URLとTurnstile keyはテスト値に固定し、Admin/Screenは既存のloopback限定local bypassだけを使用します。Cloudflare Accessの実ログインはE2E対象外です。
 
-- `playwright.config.ts` / `e2e/`：Chromiumでモバイル幅のキーボード操作、番号の入力境界、管理画面での追加・削除→公開画面へのlive反映・reload後の永続化、景品更新失敗時の正本への再同期を検査します。Worker/APIをmockしません。失敗時のscreenshotとtraceは`test-results/`、HTMLは`playwright-report/`に保存します。
+- `playwright.config.ts` / `e2e/`：Chromiumでモバイル幅のキーボード操作、番号の入力境界、管理画面での追加・削除→公開画面へのlive反映・reload後の永続化、景品更新失敗時の正本への再同期を検査します。公開画面の通信障害・日次上限などの再現には、PlaywrightでHTTPとWebSocketの応答を制御します。失敗時のscreenshotとtraceは`test-results/`、HTMLは`playwright-report/`に保存します。
 - `lighthouserc.cjs`：公開`/`と`/prizes/`をLighthouse標準のmobile条件で各3回計測します。PlaywrightのChromiumを再利用し、計測データは`.lighthouseci/`、HTML/JSONとmanifestは`lighthouse-report/`に保存します。外部のレポート公開serviceやAPI keyは使いません。
 - CIはPR・developへのpush・手動実行で両方を実行します。E2E失敗時もLighthouseを実行し、生成できたレポートを`browser-quality-reports` artifactとして7日間保持します。レポートはGit・Docker build contextに含めません。
 - Ubuntu CIでは、インストールしたChromium実行ファイルだけにAppArmorのuser namespace許可を設定します。Lighthouseの起動に`--no-sandbox`は使わず、OS全体の制限も無効化しません。[Chromium公式の説明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)を参照してください。

@@ -62,7 +62,7 @@ export type BingoUnifiedState = {
 };
 
 export type StateSocketMessage =
-  | { type: "state"; state: BingoUnifiedState }
+  | { type: "state"; state: BingoUnifiedState | Omit<BingoUnifiedState, "prizes"> }
   | {
       type: "reach";
       revision: number;

@@ -279,8 +279,61 @@ for (const hasState of [true, false]) {
   });
 }
 
+test("shows paused updates offline and refreshes when the connection returns", async ({
+  page,
+  context,
+}) => {
+  await page.clock.install();
+  let sockets = 0;
+  let closeFirst: (() => Promise<void>) | undefined;
+  const state = (number: number) => ({
+    revision: number,
+    appState: { event_id: "initial" },
+    numbers: [{ id: 1, number }],
+  });
+  await page.route("**/api/bingo/state", (route) => route.fulfill({ json: state(10) }));
+  await page.routeWebSocket("**/api/bingo/socket", (socket) => {
+    sockets++;
+    if (sockets === 1) closeFirst = () => socket.close();
+    socket.send(JSON.stringify({ type: "state", state: state(sockets === 1 ? 11 : 12) }));
+  });
+  await page.goto("/");
+  await expect(page.getByRole("main").getByText("11", { exact: true })).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await context.setOffline(true);
+  await closeFirst!();
+  const offline = page.getByText(/オフラインです/);
+  for (let i = 0; i < 20 && !(await offline.count()); i++) {
+    await page.clock.fastForward(360_000);
+  }
+  await expect(offline).toBeVisible();
+  expect(sockets).toBe(1);
+  await context.setOffline(false);
+  await expect(page.getByRole("main").getByText("12", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Updates paused/)).toHaveCount(0);
+  expect(sockets).toBe(2);
+});
+
 test.describe("stamp picker", () => {
   test.use({ hasTouch: true });
+  test("stays above navigation when rotating the open picker", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 570 });
+    await page.goto("/");
+    const reactions = page.getByRole("button", { name: "Reactions", exact: true });
+    await reactions.tap();
+    const stamps = page.getByRole("button", { name: / icon$/ });
+    await expect(stamps).toHaveCount(8);
+    await page.setViewportSize({ width: 570, height: 320 });
+    await stamps.last().tap({ trial: true });
+    const navTop = await reactions.evaluate(
+      (button) => button.parentElement!.getBoundingClientRect().top,
+    );
+    const bottom = await stamps.evaluateAll((buttons) =>
+      Math.max(...buttons.map((button) => button.getBoundingClientRect().bottom)),
+    );
+    expect(bottom).toBeLessThan(navTop);
+  });
+
   for (const [width, height] of [
     [570, 320],
     [390, 844],

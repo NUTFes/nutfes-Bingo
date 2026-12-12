@@ -9,6 +9,7 @@ import process from "node:process";
 const BOOKMARK_PATTERN = /^[A-Za-z0-9-]{16,256}$/;
 const EVENT_ID_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const RELEASE_SHA_PATTERN = /^[a-f0-9]{40}$/;
+const EMPTY_RECEIPT = Symbol("legacy empty receipt");
 const PLAN_MAX_AGE_MS = 15 * 60 * 1_000;
 const usage = `Usage:
   mise run recover -- prepare --target-time <ISO-8601> --access-jwt-file <mode-600-file> [--output <plan.json>]
@@ -232,9 +233,11 @@ await scheduleAndRestart({
 
 async function scheduleAndRestart(input) {
   const reservationPath = `${input.output}.pending`;
-  const existingReceipt = await readOperationFile(input.output, input.receipt);
-  let reservation = await readOperationFile(reservationPath, input.receipt);
-  if (reservation === null && existingReceipt === null) assertPlanFresh(input);
+  const existing = await readOperationFile(input.output, input.receipt, { allowEmpty: true });
+  const legacyEmpty = existing === EMPTY_RECEIPT;
+  let receipt = legacyEmpty ? null : existing;
+  const reservation = await readOperationFile(reservationPath, input.receipt);
+  if (reservation === null && existing === null) assertPlanFresh(input);
   // A retry with a different --output must not lose the original reservation.
   const source = input.receipt.sourcePlan ?? input.receipt.sourceReceipt;
   const outputRecord = { ...input.receipt, output: resolve(input.output) };
@@ -247,47 +250,23 @@ async function scheduleAndRestart(input) {
     throw new Error("PITR output record disappeared during reservation");
   }
 
-  if (existingReceipt?.completedAt) {
-    assertUndoBookmark(existingReceipt);
-    if (reservation !== null) {
-      await removeIfPresent(reservationPath);
-    }
+  if (receipt !== null) assertUndoBookmark(receipt);
+  if (receipt?.completedAt) {
+    if (reservation !== null) await removeIfPresent(reservationPath);
     console.log(`PITR already completed. Keep ${input.output} for undo.`);
     return;
   }
-  if (existingReceipt !== null) assertUndoBookmark(existingReceipt);
 
-  let ownsReservation = false;
-  if (reservation === null && existingReceipt === null) {
-    const expected =
-      input.expectedEventId === undefined
-        ? await readRecoveryStatus(await readHealth())
-        : {
-            eventId: input.expectedEventId,
-            revision: input.expectedRevision,
-            currentBookmark: input.expectedCurrentBookmark,
-          };
-    const intent = {
-      ...input.receipt,
-      eventId: expected.eventId,
-      revision: expected.revision,
-      currentBookmark: expected.currentBookmark,
+  // A failed read must not look like a schedule request with an unknown outcome.
+  const health = await readHealth();
+  let status = await readRecoveryStatus(health);
+  const expected = receipt ??
+    reservation ?? {
+      eventId: input.expectedEventId ?? status.eventId,
+      revision: input.expectedRevision ?? status.revision,
+      currentBookmark: input.expectedCurrentBookmark ?? status.currentBookmark,
     };
-    if (await publishPrivateJson(reservationPath, intent)) {
-      ownsReservation = true;
-      reservation = intent;
-    } else {
-      reservation = await readOperationFile(reservationPath, input.receipt);
-    }
-    console.log(`PITR receipt path: ${input.output}. Use the same --output to resume.`);
-  }
-
-  let receipt = await readOperationFile(input.output, input.receipt);
-  if (receipt !== null) assertUndoBookmark(receipt);
-  if (receipt?.completedAt) return;
-  const expected = receipt ?? reservation;
   if (
-    expected === null ||
     !EVENT_ID_PATTERN.test(expected.eventId ?? "") ||
     !Number.isSafeInteger(expected.revision) ||
     (receipt === null && !BOOKMARK_PATTERN.test(expected.currentBookmark ?? "")) ||
@@ -299,24 +278,44 @@ async function scheduleAndRestart(input) {
     throw new Error("PITR receipt or reservation does not match the confirmed state");
   }
 
-  const health = await readHealth();
-  let status = await readRecoveryStatus(health);
   if (status.recoveryPending) {
     assertMatchingPending(status, input, expected, receipt);
   } else if (receipt === null) {
-    if (!ownsReservation) {
+    if (reservation !== null || legacyEmpty) {
       throw new Error(
         "PITR outcome unknown: reservation exists without a pending recovery or receipt. GameState may already have restarted. Do not schedule again. Automatic undo is unavailable.",
       );
     }
-    assertPlanFresh(input);
     if (
       !matchesExpectedState(status, expected) ||
       status.currentBookmark !== expected.currentBookmark
     ) {
       throw new Error("GameState changed after PITR confirmation");
     }
+  }
 
+  if (reservation === null && existing === null) {
+    // Claim the output after preflight, before scheduling or adopting a pending restore.
+    const intent = { ...input.receipt, ...expected };
+    if (!(await publishPrivateJson(reservationPath, intent))) {
+      throw new Error(
+        "Another PITR invocation reserved this output. Resume with the same --output.",
+      );
+    }
+    // A concurrent invocation could have finished and removed its reservation during preflight.
+    try {
+      if ((await readOperationFile(input.output, input.receipt)) !== null) {
+        throw new Error("A PITR receipt appeared during preflight. Resume with the same --output.");
+      }
+      if (!status.recoveryPending) assertPlanFresh(input);
+    } catch (error) {
+      await removeIfPresent(reservationPath);
+      throw error;
+    }
+    console.log(`PITR receipt path: ${input.output}. Use the same --output to resume.`);
+  }
+
+  if (!status.recoveryPending && receipt === null) {
     let scheduled;
     try {
       scheduled = (
@@ -362,7 +361,13 @@ async function scheduleAndRestart(input) {
       scheduledAt: new Date().toISOString(),
     };
     assertUndoBookmark(scheduledReceipt);
-    if (await publishPrivateJson(input.output, scheduledReceipt)) {
+    // Old CLIs reserved a zero-byte output. Only a matching remote reservation
+    // can supply its undo bookmark. Never overwrite a nonempty receipt.
+    const replace =
+      legacyEmpty &&
+      (await readOperationFile(input.output, input.receipt, { allowEmpty: true })) ===
+        EMPTY_RECEIPT;
+    if (await publishPrivateJson(input.output, scheduledReceipt, { replace })) {
       receipt = scheduledReceipt;
     } else {
       receipt = await readOperationFile(input.output, input.receipt);
@@ -464,9 +469,12 @@ async function readPrivateJson(path, label) {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
-async function readOperationFile(path, operation) {
+async function readOperationFile(path, operation, { allowEmpty = false } = {}) {
   try {
-    const record = await readPrivateJson(path, "PITR receipt or reservation");
+    await assertPrivateFile(path, "PITR receipt or reservation");
+    const contents = await readFile(path, "utf8");
+    if (allowEmpty && contents.length === 0) return EMPTY_RECEIPT;
+    const record = JSON.parse(contents);
     if (
       record === null ||
       !Object.entries(operation).every(([key, value]) => record[key] === value)

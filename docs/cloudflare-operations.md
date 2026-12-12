@@ -84,7 +84,7 @@ pnpm exec wrangler login
 2. 新しいcheckoutで上記のツールとDockerビルドを再現する。依存関係・security advisoryを見直し、CI、CodeQL、Trivy、Actions Securityの結果を確認する。
 3. Dashboardで`nutfes-bingo` Workerと団体account ID、`bingo.nutfes.net`と`bingo-media.nutfes.net`、R2 bucket、Turnstile widget、AccessのAdmin/Screen別AUD・保護対象path・session・所属を照合する。`workers.dev`、preview URL、`r2.dev`は無効にする。Images Transformationsはsame-zone sourceのみ許可する。
 4. `optional-public-mutations` WAF ruleが存在し、通常は無効であることと、account全体のWorkers/DO利用状況を確認する。Admin/Screenの各policyに当年の利用者を登録し、Screen担当だけでAdminを開けないことを確かめる。即時失効が必要ならAccessのsessionもrevokeする。
-5. Adminの「年次イベント開始」で新しいevent IDを二重入力し、前年の番号、景品、reach、surveyを一括リセットする。R2画像、PITRの下限、`ReactionHub`は保持される。操作前に前年の必要な記録を保存する。
+5. Adminの「年次イベント開始」で未使用のevent ID（例 `2027-nutfes-bingo`）を二重入力し、前年の番号、景品、reach、surveyを一括リセットする。参加者の端末にはIDごとにリーチ申告が残るため、過去のIDは再利用しない。Workerは切り替え時に旧IDを記録し、再利用を拒否する。導入前のIDやPITRで記録が巻き戻ったIDは運営記録で確認する。R2画像、PITRの下限、`ReactionHub`は保持される。操作前に前年の必要な記録を保存する。
 6. Dockerで公開Home、Prizes、Admin、Screen、WebSocket、HTTP fallback、stamp、reach、画像uploadを確認する。通信断に備えて紙の番号・景品当選／引渡し記録と`offline/projector.html`をオフライン端末で試す。リアルタイム通信、DO経路、接続上限、fallback、想定参加規模を変えた場合は後述の接続試験も行う。
 
 ## developから本番へデプロイする
@@ -262,11 +262,11 @@ CONFIRM_PITR=<target-bookmark> mise run recover -- restore \
   --access-jwt-file .cloudflare/admin-access-jwt
 ```
 
-CLIは`<output>.pending`に操作を記録してからPITRを予約します。undo用bookmarkを含む権限`600`のreceiptを保存・同期してからDOを再起動します。復元を確認すると、receiptを原子的に更新し、`.pending`を削除します。CLIが中断したら同じplanと`--output`で再開できます。planが15分を過ぎていても、一致する予約済みの復元や保存済みreceiptの完了処理は再開できます。新規予約には有効なplanが必要です。WebSocketの切断と再接続は想定どおりの動作です。
+CLIは公開・管理APIの状態を照合し、`<output>.pending`に操作を記録してからPITRを予約します。初回の状態照会に失敗して予約記録が作られなかった場合は、通信や認証を復旧し、同じ出力先で再試行できます。undo用bookmarkを含む権限`600`のreceiptを保存・同期してからDOを再起動します。復元を確認すると、receiptを原子的に更新し、`.pending`を削除します。CLIが中断したら同じplanと`--output`で再開できます。planが15分を過ぎていても、一致する予約済みの復元や保存済みreceiptの完了処理は再開できます。新規予約には有効なplanが必要です。WebSocketの切断と再接続は想定どおりの動作です。
 
-予約直後に CLI が中断し、receipt 保存前に DO が自主再起動すると、PITR が適用されても予約情報が消える場合があります。既定の receipt は restore が `<plan>.receipt.json`、undo が `<receipt>.undo.json` です。CLI は入力ファイルの隣に `.operation.json` を保存し、同じ操作の出力先を固定します。旧版で中断した操作では、当時表示された出力先を `--output` で指定してください。同じ出力先で再開し、一致する予約が残っていれば CLI が undo bookmark を回収します。`.pending` だけが残り、DO に予約がなければ CLI は停止します。eventId、revision、現在の bookmark だけでは適用の有無を確定できません。出力先を変えたり、記録を削除したりして同じ復元を再予約しないでください。
+予約直後に CLI が中断し、receipt 保存前に DO が自主再起動すると、PITR が適用されても予約情報が消える場合があります。既定の receipt は restore が `<plan>.receipt.json`、undo が `<receipt>.undo.json` です。CLI は入力ファイルの隣に `.operation.json` を保存し、同じ操作の出力先を固定します。旧版で中断した操作では、当時の出力先を `--output` で指定してください。plan・元のreceiptと稼働中のリリースが同じGit SHAであることが前提です。旧版が確保した0バイトのreceiptは、DOに一致する予約が残っている場合だけundo bookmarkを回収して置き換えます。壊れたJSONは上書きしません。空のreceiptまたは `.pending` だけが残り、DOに予約がなければCLIは停止します。eventId、revision、現在の bookmark だけでは適用の有無を確定できません。出力先を変えたり、記録を削除したりして同じ復元を再予約しないでください。
 
-この場合は書き込みを止め、plan と `.pending` を保全し、管理画面の抽選番号・景品・リーチ件数を当日の運営記録と照合してください。意図した状態なら照合結果を記録して再開します。receipt がなく、予約時の undo bookmark を回収できなければ CLI の undo は使えません。修復が必要なら記録から確認できる復元時刻を二人で選び、新しい PITR plan をレビューします。時刻を確定できない場合は作業を停止してください。
+この場合は書き込みを止め、plan・receipt・`.pending`・`.operation.json` のうち残っているものを保全し、管理画面の抽選番号・景品・リーチ件数を当日の運営記録と照合してください。意図した状態なら照合結果を記録して再開します。receipt がなく、予約時の undo bookmark を回収できなければ CLI の undo は使えません。修復が必要なら記録から確認できる復元時刻を二人で選び、新しい PITR plan をレビューします。時刻を確定できない場合は作業を停止してください。
 
 5. Admin/public/Screen stateを紙master logと照合し、欠けた操作をAdminから追記する。
 6. undoする場合はrestore receiptだけを入力にして次を実行する。raw bookmarkによる通常prepareはありません。
