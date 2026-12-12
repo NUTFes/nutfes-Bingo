@@ -4,8 +4,7 @@ import { getHomeDisplayBingoNumbers } from "./view-model";
 import Layout from "@/components/user/Layout/Layout";
 import NumberCardLarge from "@/components/user/NumberCardLarge";
 import NumberCardList from "@/components/user/cards/NumberCardList";
-import Loading from "@/components/user/Loading";
-import { useHomeRealtimeState } from "@/lib/realtime";
+import { usePublicSession } from "@/features/user/public-session";
 import { DEFAULT_PUBLIC_PREFERENCES } from "@/types/bingo/public-preferences";
 import styles from "@/styles/user/home.module.css";
 
@@ -13,12 +12,10 @@ export function HomePage() {
   const [isSortedAscending, setIsSortedAscending] = useState<boolean>(
     DEFAULT_PUBLIC_PREFERENCES.isSortedAscending,
   );
-  const { numbers, appState, isReady } = useHomeRealtimeState();
+  const {
+    state: { numbers, appState },
+  } = usePublicSession();
   const displayBingoNumbers = getHomeDisplayBingoNumbers(isSortedAscending, numbers);
-
-  if (!isReady) {
-    return <Loading />;
-  }
 
   return (
     <Layout

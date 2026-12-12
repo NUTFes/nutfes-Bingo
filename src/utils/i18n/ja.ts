@@ -1,4 +1,20 @@
 export const ja = {
+  connection: {
+    loading: "読み込み中…",
+    numbers: "最新の番号を確認できません",
+    prizes: "景品の当選状況を確認できません",
+    offline: "通信が戻ると自動で更新します。",
+    venue: "会場のスクリーンをご覧ください。",
+    retry: "もう一度試す",
+    checking: "最新の情報を確認しています…",
+  },
+  stamp: {
+    daily_limit: "スタンプの本日の上限に達しました。{{time}}（日本時間）から送信できます。",
+    rate_limited: "少し待ってからスタンプを送信してください。",
+    overloaded: "現在混み合っています。少し待ってからお試しください。",
+    sampled: "混雑のため、このスタンプは表示されませんでした。",
+    failed: "スタンプを送信できませんでした。",
+  },
   reachModal: {
     ariaLabel: "リーチ申告",
     title: "リーチですか？",

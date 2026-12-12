@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
-import { sendReactionStamp } from "@/features/user/actions/bingo-public";
-import { REACTION_IMAGES } from "@/types/bingo/constants";
 import type { AppStateRow } from "@/types/bingo/types";
 
-const STAMP_COOLDOWN_MS = 2_100;
 const DISMISSED_SURVEY_ACTIVATION_KEY = "bingo.dismissed-survey-activation";
 
 type PublicModalName = "reaction" | "settings" | "reach" | "survey";
@@ -18,11 +15,6 @@ type ModalState = {
 
 export function usePublicInteractions(appState: AppStateRow) {
   const [activeModal, setActiveModal] = useState<PublicModalName | null>(null);
-  const [stampState, setStampState] = useState({
-    isSending: false,
-    activeName: null as string | null,
-  });
-  const stampCooldownTimerRef = useRef<number | null>(null);
   const dismissedSurveyActivationRef = useRef<string | null>(null);
   const surveyActivation =
     appState.is_survey_active && appState.survey_url ? appState.survey_url : null;
@@ -69,42 +61,12 @@ export function usePublicInteractions(appState: AppStateRow) {
     }
   }, [activeModal, surveyActivation]);
 
-  useEffect(
-    () => () => {
-      if (stampCooldownTimerRef.current !== null) {
-        window.clearTimeout(stampCooldownTimerRef.current);
-      }
-    },
-    [],
-  );
-
-  const sendStamp = async (name: string) => {
-    if (stampState.isSending) return;
-
-    const startedAt = performance.now();
-    setStampState({ isSending: true, activeName: name });
-    try {
-      await sendReactionStamp(name as (typeof REACTION_IMAGES)[number]["name"]);
-    } catch (error) {
-      // Reactions are loss-tolerant. Keep the UI responsive while retaining a diagnostic signal.
-      console.error("リアクション送信に失敗しました。", error);
-    } finally {
-      const remainingCooldown = Math.max(0, STAMP_COOLDOWN_MS - (performance.now() - startedAt));
-      stampCooldownTimerRef.current = window.setTimeout(() => {
-        stampCooldownTimerRef.current = null;
-        setStampState({ isSending: false, activeName: null });
-      }, remainingCooldown);
-    }
-  };
-
   return {
     modalState,
-    stampState,
     setReactionModalOpen: (isOpened: boolean) => setModalOpen("reaction", isOpened),
     setSettingsModalOpen: (isOpened: boolean) => setModalOpen("settings", isOpened),
     setReachModalOpen: (isOpened: boolean) => setModalOpen("reach", isOpened),
     setSurveyModalOpen: (isOpened: boolean) => setModalOpen("survey", isOpened),
-    sendStamp,
   };
 }
 

@@ -2,7 +2,7 @@
 
 ## Environment
 
-- Use Node `26.2.0` and pnpm `11.2.2`, as defined in `mise.toml` and CI.
+- Use Node `26.14.0` and pnpm `11.29.0`, as defined in `mise.toml` and CI.
 - Use pnpm only. Do not use npm or yarn.
 - Add or remove dependencies with `mise run add <pkg>`, `mise run add -D <pkg>`, or `mise run remove <pkg>`.
 - Dependency changes must update `pnpm-lock.yaml`.
@@ -26,12 +26,13 @@
 - Lint: `pnpm lint`
 - Typecheck: `pnpm typecheck`
 
-- React Doctor: `pnpm doctor`（React/frontend changes only）
+- React Doctor: `pnpm run doctor`（React/frontend changes only）
 - Unused code/dependency check: `pnpm knip`
 
 ## Tests
 
 - Run `pnpm test` for Worker and Durable Object tests in the Workers Vitest runtime.
+- Run `pnpm test:pitr` in a POSIX environment for the PITR CLI regression tests with mocked requests.
 - Run `pnpm test:e2e` for Chromium browser E2E and `pnpm perf` for Lighthouse CI.
 - Install the shared browser with `pnpm exec playwright install chromium` (Linux: `--with-deps` if needed).
 - Both commands own an isolated Docker production preview on localhost:8788; run sequentially with that port free.
@@ -44,7 +45,7 @@
   - `pnpm lint`
   - `pnpm typecheck`
   - `pnpm test`
-- Run `pnpm doctor` when changing React, routing, UI components, hooks, or frontend-facing behavior.
+- Run `pnpm run doctor` when changing React, routing, UI components, hooks, or frontend-facing behavior.
 - Run `pnpm knip` when changing dependencies, exports, entry points, or deleting code.
 - Run `mise run cloudflare:check` when changes affect Worker runtime behavior, routing,
   bindings, Docker config, Vite config, or dependency resolution.

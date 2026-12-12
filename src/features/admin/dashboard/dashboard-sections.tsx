@@ -296,7 +296,7 @@ export function AnnualEventSection({ currentEventId, revision, onStart }: Annual
       >
         <TextField
           label="新しいイベントID"
-          description="例: 2027-nutfes-bingo"
+          description="過去に使用していないIDを指定してください（例 2027-nutfes-bingo）。"
           value={newEventId}
           onChange={setNewEventId}
         />

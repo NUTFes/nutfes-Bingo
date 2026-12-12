@@ -1,6 +1,6 @@
 [tools]
-node = "26.2.0"
-pnpm = "11.2.2"
+node = "26.14.0"
+pnpm = "11.29.0"
 
 [tasks.install]
 description = "Install dependencies"

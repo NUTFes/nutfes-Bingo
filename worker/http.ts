@@ -169,20 +169,23 @@ export async function sha256Hex(value: string | Uint8Array<ArrayBuffer>): Promis
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function makeStateEtag(state: BingoUnifiedState): Promise<string> {
+export async function makeStateEtag(
+  state: Omit<BingoUnifiedState, "serverTime"> & { serverTime?: string },
+  view: "public" | "screen" = "public",
+): Promise<string> {
   // serverTime is per-request; only authoritative state determines the validator.
   const content = JSON.stringify([
     state.revision,
     state.numbers,
-    state.prizes,
+    view === "public" ? state.prizes : null,
     state.appState,
     state.latestReachLog,
   ]);
-  return `W/"state:${await sha256Hex(content)}"`;
+  const prefix = view === "public" ? "state" : "screen";
+  return `W/"${prefix}:${await sha256Hex(content)}"`;
 }
 
-export function ifNoneMatch(request: Request, etag: string): boolean {
-  const value = request.headers.get("If-None-Match");
+export function ifNoneMatch(value: string | null, etag: string): boolean {
   if (value === null) return false;
   return value
     .split(",")

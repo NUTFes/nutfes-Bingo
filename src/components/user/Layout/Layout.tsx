@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense } from "react";
 import type { ReactNode, SetStateAction } from "react";
 import { useMatch } from "react-router";
 
@@ -11,7 +11,7 @@ import ReactionsIcon from "@/components/user/icons/ReactionsIcon";
 import SettingsIcon from "@/components/user/icons/SettingsIcon";
 import { REACTION_IMAGES } from "@/types/bingo/constants";
 import type { AppStateRow } from "@/types/bingo/types";
-import { BingoLanguageProvider, useBingoLanguage } from "@/utils/i18n/provider";
+import { useBingoLanguage } from "@/utils/i18n/provider";
 import { openHttpsUrl } from "@/utils/url";
 
 import styles from "./Layout.module.css";
@@ -21,6 +21,7 @@ import {
 } from "@/components/user/Layout/usePublicPreferences";
 import { usePublicInteractions } from "@/components/user/Layout/usePublicInteractions";
 import { PUBLIC_PREFERENCE_KEYS } from "@/types/bingo/public-preferences";
+import { usePublicSession } from "@/features/user/public-session";
 
 const ReactionStampModal = lazy(
   () => import("@/components/user/ReactionStampModal/ReactionStampModal"),
@@ -32,35 +33,43 @@ const SurveyPromptModal = lazy(
   () => import("@/components/user/SurveyPromptModal/SurveyPromptModal"),
 );
 const SettingsModal = lazy(() => import("./SettingsModal"));
+const stampTimeOptions = {
+  timeZone: "Asia/Tokyo",
+  dateStyle: "medium",
+  timeStyle: "short",
+  hourCycle: "h23",
+} satisfies Intl.DateTimeFormatOptions;
+const stampTimeFormat = {
+  ja: new Intl.DateTimeFormat("ja", stampTimeOptions),
+  en: new Intl.DateTimeFormat("en", stampTimeOptions),
+};
 
-interface InnerLayoutProps {
+interface LayoutProps {
   children: ReactNode;
   appState: AppStateRow;
   isSortedAscending?: boolean;
   setIsSortedAscending?: (value: boolean) => void;
 }
 
-function InnerLayout({
+export default function Layout({
   children,
   appState,
   isSortedAscending,
   setIsSortedAscending,
-}: InnerLayoutProps) {
+}: LayoutProps) {
   const isPrizePage = useMatch("/prizes") !== null;
   const { language, t } = useBingoLanguage();
 
   const interactions = usePublicInteractions(appState);
-  const { preferences, setPreferences, markReachConfirmed } = usePublicPreferences(
+  const { preferences, setPreferences } = usePublicPreferences(
     appState.event_id,
     setIsSortedAscending,
   );
-  const [navBarHeight, setNavBarHeight] = useState<string>();
-  const { modalState, stampState } = interactions;
-  const navRef = useRef<HTMLDivElement>(null);
+  const { modalState } = interactions;
+  const { stamp, notice } = usePublicSession();
   const { isReactionModalOpen, isSettingsModalOpen, isReachModalOpen, isSurveyModalOpen } =
     modalState;
   const { isReachIconVisible, isSortOrderActive, isDarkMode } = preferences;
-  const { isSending: isStampSending, activeName: activeStampName } = stampState;
   const setIsReactionModalOpen = (value: SetStateAction<boolean>) =>
     interactions.setReactionModalOpen(
       typeof value === "function" ? value(modalState.isReactionModalOpen) : value,
@@ -79,14 +88,15 @@ function InnerLayout({
     );
   const position = isReachIconVisible ? "29%" : "50%";
 
-  useLayoutEffect(() => {
-    if (navRef.current) {
-      const navHeight = navRef.current.getBoundingClientRect().height;
-      setNavBarHeight(navHeight.toString());
-    }
-  }, []);
-
-  const handleReactionClick = interactions.sendStamp;
+  const stampStatus =
+    stamp.notice?.kind === "daily_limit"
+      ? t.stamp.daily_limit.replace(
+          "{{time}}",
+          stampTimeFormat[language].format(stamp.notice.until),
+        )
+      : stamp.notice
+        ? t.stamp[stamp.notice.kind]
+        : "";
 
   const toggleSortOrder = () => {
     if (!setIsSortedAscending) {
@@ -146,11 +156,11 @@ function InnerLayout({
         {isReactionModalOpen && (
           <ReactionStampModal
             position={position}
-            height={navBarHeight}
             images={[...REACTION_IMAGES]}
-            disabled={isStampSending}
-            activeName={activeStampName || undefined}
-            onClick={handleReactionClick}
+            disabled={stamp.disabled}
+            activeName={stamp.activeName ?? undefined}
+            status={stampStatus}
+            onClick={stamp.sendStamp}
           />
         )}
         {isSurveyModalOpen && (
@@ -165,10 +175,11 @@ function InnerLayout({
         )}
         {isReachModalOpen && (
           <ReachConfirmationModal
+            key={appState.event_id}
+            eventId={appState.event_id}
             copy={t.reachModal}
             language={language}
             onClose={() => setIsReachModalOpen(false)}
-            onConfirmed={markReachConfirmed}
           />
         )}
         {isSettingsModalOpen && (
@@ -185,23 +196,10 @@ function InnerLayout({
       </Suspense>
       <Header />
       <main className={styles.content} tabIndex={0} aria-label="ビンゴコンテンツ">
+        {notice}
         {children}
       </main>
-      <NavigationBar ref={navRef} isCentered={iconElements.length <= 3}>
-        {iconElements}
-      </NavigationBar>
+      <NavigationBar isCentered={iconElements.length <= 3}>{iconElements}</NavigationBar>
     </div>
   );
 }
-
-interface LayoutProps extends InnerLayoutProps {}
-
-const Layout = (props: LayoutProps) => {
-  return (
-    <BingoLanguageProvider>
-      <InnerLayout {...props} />
-    </BingoLanguageProvider>
-  );
-};
-
-export default Layout;

@@ -25,10 +25,12 @@ export type StampTriggerRow = {
 
 export type StampSubmissionResult =
   | { accepted: true; stamp: StampTriggerRow }
+  | { accepted: false; reason: "daily_limit"; retryAt: string }
+  | { accepted: false; reason: "sampled" }
   | {
       accepted: false;
-      reason: "daily_limit" | "overloaded" | "rate_limited" | "sampled";
-      retryAfterSeconds?: number;
+      reason: "overloaded" | "rate_limited";
+      retryAfterSeconds: number;
     };
 
 export const PRIZE_SORT_ORDER_STEP = 1000;

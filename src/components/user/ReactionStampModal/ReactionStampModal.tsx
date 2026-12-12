@@ -1,20 +1,21 @@
 import React from "react";
 import { ResponsiveImage } from "@/components/ui/ResponsiveImage";
+import type { StampName } from "@/types/bingo/types";
 import styles from "./ReactionStampModal.module.css";
 
 interface ImageProps {
-  name: string;
+  name: StampName;
   src: string;
   alt: string;
 }
 
 interface ReactionStampModalProps {
   position?: string;
-  height?: string;
   images: ImageProps[];
-  onClick: (name: string) => void;
+  onClick: (name: StampName) => void;
   disabled?: boolean;
   activeName?: string;
+  status: string;
 }
 
 const ReactionStampModal = (props: ReactionStampModalProps) => {
@@ -22,20 +23,14 @@ const ReactionStampModal = (props: ReactionStampModalProps) => {
     "--bubble-left-position": props.position,
   } as React.CSSProperties;
 
-  const modalBottom: React.CSSProperties = {
-    bottom: props.height
-      ? `calc(${props.height}px + clamp(48px, 10vw, 64px))`
-      : "clamp(64px, 16vw, 96px)",
-  };
-
-  const handleClick = (name: string) => {
+  const handleClick = (name: StampName) => {
     if (props.disabled) return;
     props.onClick(name);
   };
 
   return (
     <div className={styles.horizontalCenter}>
-      <div className={styles.bubble} style={{ ...bubbleLeftPosition, ...modalBottom }}>
+      <div className={styles.bubble} style={bubbleLeftPosition}>
         <div className={styles.effectFrame}>
           <div className={styles.grid}>
             {props.images.map((image) => {
@@ -74,6 +69,9 @@ const ReactionStampModal = (props: ReactionStampModalProps) => {
                 </button>
               );
             })}
+          </div>
+          <div className={styles.status} role="status">
+            {props.status}
           </div>
         </div>
       </div>

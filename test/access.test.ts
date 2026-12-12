@@ -52,6 +52,7 @@ describe("Cloudflare Access JWT verification", () => {
 
     await expect(verifyAccessAssertion(assertion, CONFIG, localJwks)).resolves.toEqual({
       email: "new-admin@example.com",
+      expiresAt: expect.any(Number),
     });
   });
 
@@ -87,13 +88,16 @@ describe("Cloudflare Access JWT verification", () => {
   });
 
   it("accepts a venue operator only for the dedicated Screen application", async () => {
+    const expiration = Math.floor(Date.now() / 1_000) + 120;
     const assertion = await signAssertion({
       audience: SCREEN_AUDIENCE,
       email: "Screen@Example.com",
+      expiration,
     });
 
     await expect(verifyAccessAssertion(assertion, SCREEN_CONFIG, localJwks)).resolves.toEqual({
       email: "screen@example.com",
+      expiresAt: expiration * 1_000,
     });
     await expect(verifyAccessAssertion(assertion, CONFIG, localJwks)).rejects.toThrow();
   });

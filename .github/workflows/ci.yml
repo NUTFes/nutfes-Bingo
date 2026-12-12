@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "26.2.0"
-  PNPM_VERSION: "11.2.2"
+  NODE_VERSION: "26.14.0"
+  PNPM_VERSION: "11.29.0"
 
 jobs:
   check:
@@ -60,7 +60,9 @@ jobs:
           sh -n scripts/*.sh
 
       - name: Worker and Durable Object tests
-        run: pnpm run test
+        run: |
+          pnpm run test
+          pnpm run test:pitr
 
       - name: Build and validate production artifact
         env:

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { PartyPopper } from "lucide-react";
 
 import Button from "@/components/user/buttons/Button";
@@ -21,8 +21,8 @@ type ReachCopy = {
 type ReachConfirmationModalProps = {
   copy: ReachCopy;
   language: "ja" | "en";
+  eventId: string;
   onClose: () => void;
-  onConfirmed: () => void;
 };
 
 function getActionErrorMessage(error: unknown, fallback: string) {
@@ -32,8 +32,8 @@ function getActionErrorMessage(error: unknown, fallback: string) {
 export default function ReachConfirmationModal({
   copy,
   language,
+  eventId,
   onClose,
-  onConfirmed,
 }: ReachConfirmationModalProps) {
   const [state, setState] = useState({
     isSending: false,
@@ -44,6 +44,14 @@ export default function ReachConfirmationModal({
   const turnstileRef = useRef<TurnstileHandle>(null);
   const pendingConfirmationRef = useRef(false);
   const requestInFlightRef = useRef(false);
+  const mountedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const submitReach = useCallback(
     async (submittedToken: string) => {
@@ -58,10 +66,11 @@ export default function ReachConfirmationModal({
         token: null,
       });
       try {
-        await recordPublicReach(submittedToken);
-        onConfirmed();
+        await recordPublicReach(eventId, submittedToken);
+        if (!mountedRef.current) return;
         onClose();
       } catch (error) {
+        if (!mountedRef.current) return;
         turnstileRef.current?.reset();
         setState({
           isSending: false,
@@ -73,7 +82,7 @@ export default function ReachConfirmationModal({
         requestInFlightRef.current = false;
       }
     },
-    [onClose, onConfirmed],
+    [eventId, onClose],
   );
 
   const handleConfirm = () => {

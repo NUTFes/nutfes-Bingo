@@ -2,8 +2,8 @@
 
 import { readFileSync } from "node:fs";
 
-const EXPECTED_NODE = "26.2.0";
-const EXPECTED_PNPM = "11.2.2";
+const EXPECTED_NODE = "26.14.0";
+const EXPECTED_PNPM = "11.29.0";
 
 const files = [
   "mise.toml",

@@ -185,9 +185,13 @@ async function fetchState(
   };
 }
 
-function useBingoState(view: "public" | "screen" = "public") {
+export function useBingoState(view: "public" | "screen") {
   const [state, setState] = useState<BingoUnifiedState>(createEmptyState);
   const stateRef = useRef(state);
+  const [updatesStopped, setUpdatesStopped] = useState<"offline" | "exhausted" | "checking" | null>(
+    null,
+  );
+  const retry = useRef<() => void>(() => {});
 
   useEffect(() => {
     let active = true;
@@ -234,6 +238,9 @@ function useBingoState(view: "public" | "screen" = "public") {
       try {
         const snapshot = await fetchState(controller.signal, stateRef.current, etag, view);
         if (sequenceAtStart === socketStateSequence) {
+          if (active && navigator.onLine) {
+            setUpdatesStopped((current) => (current === "checking" ? null : current));
+          }
           if (snapshot.state === null) {
             etag = snapshot.etag ?? etag;
           } else if (applyState(snapshot.state, "authoritative")) {
@@ -268,7 +275,10 @@ function useBingoState(view: "public" | "screen" = "public") {
     };
 
     const markSocketReady = (candidate: WebSocket) => {
-      if (socket !== candidate || socketReady) return;
+      if (socket !== candidate) return;
+      // A brief outage can leave the original socket open through recovery.
+      if (navigator.onLine) setUpdatesStopped(null);
+      if (socketReady) return;
       socketReady = true;
       clearTimer(readyTimer);
       readyTimer = null;
@@ -294,6 +304,10 @@ function useBingoState(view: "public" | "screen" = "public") {
         view === "screen" && fallbackAttempt >= MAX_FALLBACK_ATTEMPTS;
       if (fallbackAttempt >= MAX_FALLBACK_ATTEMPTS && !isLongTailScreenRecovery) {
         fallbackTimer = null;
+        if (!socket) {
+          if (navigator.onLine === false) setUpdatesStopped("offline");
+          else if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) setUpdatesStopped("exhausted");
+        }
         return;
       }
       const baseInterval =
@@ -427,7 +441,11 @@ function useBingoState(view: "public" | "screen" = "public") {
       candidate.addEventListener("error", () => candidate.close());
     };
 
-    const restartRecovery = async () => {
+    const restartRecovery = async (manual = false) => {
+      if (view === "public") {
+        if (!navigator.onLine) return;
+        setUpdatesStopped((current) => (manual || current ? "checking" : null));
+      }
       reconnectAttempt = 0;
       fallbackAttempt = 0;
       await requestSnapshot();
@@ -437,6 +455,19 @@ function useBingoState(view: "public" | "screen" = "public") {
       }
       connect();
     };
+    let lastRetry = -Infinity;
+    retry.current = () => {
+      if (
+        !active ||
+        navigator.onLine === false ||
+        socketReady ||
+        performance.now() - lastRetry < 30_000
+      )
+        return;
+      lastRetry = performance.now();
+      void restartRecovery(true);
+    };
+    const handleOffline = () => setUpdatesStopped("offline");
     const handleOnline = () => void restartRecovery();
     const handleVisibilityChange = () => {
       if (document.visibilityState !== "visible") return;
@@ -446,9 +477,18 @@ function useBingoState(view: "public" | "screen" = "public") {
       }
     };
 
-    void requestSnapshot();
-    connect();
+    // Strict Mode replays mount effects before this microtask. Leave the
+    // preloaded request and the first connection to the effect that stays mounted.
+    queueMicrotask(() => {
+      if (!active) return;
+      void requestSnapshot();
+      connect();
+    });
     window.addEventListener("online", handleOnline);
+    if (view === "public") {
+      window.addEventListener("offline", handleOffline);
+      if (!navigator.onLine) handleOffline();
+    }
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
@@ -462,33 +502,16 @@ function useBingoState(view: "public" | "screen" = "public") {
       fetchController?.abort();
       socket?.close(1000, "page closed");
       window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [view]);
 
-  return state;
-}
-
-export function useHomeRealtimeState() {
-  const state = useBingoState();
-  return {
-    numbers: state.numbers,
-    appState: state.appState,
-    isReady: state.appState.event_id !== "",
-  };
-}
-
-export function usePrizesRealtimeState() {
-  const state = useBingoState();
-  return {
-    prizes: state.prizes,
-    appState: state.appState,
-    isReady: state.appState.event_id !== "",
-  };
+  return { state, updatesStopped, retry };
 }
 
 export function useScreenRealtimeState() {
-  const state = useBingoState("screen");
+  const { state } = useBingoState("screen");
   return {
     numbers: state.numbers,
     latestReachLog: state.latestReachLog,

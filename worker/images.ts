@@ -103,7 +103,9 @@ export async function servePrizeImage(request: Request, env: Env, key: string): 
     "Cross-Origin-Resource-Policy": "same-site",
   });
   applySecurityHeaders(headers);
-  if (ifNoneMatch(request, object.httpEtag)) return new Response(null, { status: 304, headers });
+  if (ifNoneMatch(request.headers.get("If-None-Match"), object.httpEtag)) {
+    return new Response(null, { status: 304, headers });
+  }
 
   return new Response(body, { status: 200, headers });
 }
