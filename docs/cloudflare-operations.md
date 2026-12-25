@@ -6,6 +6,8 @@
 
 ## 構成を確認してから作業する
 
+アプリの完成後は原則として変更を凍結し、年1回だけ起動・デプロイします。本番には団体のCloudflareアカウントと団体管理のドメインを使います。個人のアカウントにはデプロイしません。Durable Object、認証、バインディングを変更するときだけ、団体アカウント内に一時的な検証環境を作ります。
+
 公開画面は`/`と`/prizes/`、管理画面は`/admin`以下、会場画面は`/screen`以下です。まず入口を示し、次にWorkerが呼び出す保存先を示します。両図の矢印は**リクエストの向き**で、返されるデータの向きは省略しています。矢印上の文字は、通る画面・APIや処理の種類です。
 
 公開ページはStatic Assetsから直接配信します。`/admin`と`/screen`は別々のCloudflare Accessアプリケーションを通過した後、WorkerでもJWTを検証します。管理・会場画面のファイルは、その確認後にWorkerからStatic Assetsへ取得しに行きます。
@@ -86,6 +88,7 @@ pnpm exec wrangler login
 4. `optional-public-mutations` WAF ruleが存在し、通常は無効であることと、account全体のWorkers/DO利用状況を確認する。Admin/Screenの各policyに当年の利用者を登録し、Screen担当だけでAdminを開けないことを確かめる。即時失効が必要ならAccessのsessionもrevokeする。
 5. Adminの「年次イベント開始」で新しいevent IDを二重入力し、前年の番号、景品、reach、surveyを一括リセットする。R2画像、PITRの下限、`ReactionHub`は保持される。操作前に前年の必要な記録を保存する。
 6. Dockerで公開Home、Prizes、Admin、Screen、WebSocket、HTTP fallback、stamp、reach、画像uploadを確認する。通信断に備えて紙の番号・景品当選／引渡し記録と`offline/projector.html`をオフライン端末で試す。リアルタイム通信、DO経路、接続上限、fallback、想定参加規模を変えた場合は後述の接続試験も行う。
+7. イベント前に本番と同等のリモート環境で[PITRによる復元と取り消し](#状態を巻き戻す必要があればsqlite-do-pitrを使う)を1回練習する。CLIの接続先を確認し、ダミーデータだけを使って練習する。ローカルではPITRを実行できない。
 
 ## developから本番へデプロイする
 
@@ -97,7 +100,9 @@ mise run deploy
 mise run smoke
 ```
 
-`preflight`は、`develop`のHEADが`origin/develop`と一致すること、団体アカウントへの個人名義のログインとWorkers書き込み権限を確認します。Turnstile secret、R2 bucket、公開URL、別々のAccess AUDも照合します。依存関係のHigh以上のadvisory、secret scan、format、lint、typecheck、Worker tests、React Doctor、knipを検査し、Dockerでclient/WorkerをビルドしてWrangler dry-runまで実行します。監査情報を取得できない場合も停止します。
+`preflight`は`develop`のHEADが`origin/develop`と一致すること、団体アカウントへの個人名義のログインとWorkers書き込み権限を確認します。Turnstileのサイトキーがテスト用でないことと、シークレットが登録されていることを検査し、R2バケット、公開URL、管理用と会場用のAccess AUDも確認します。
+
+本番ビルドに使う`VITE_SITE_URL`、`VITE_MEDIA_ORIGIN`、`VITE_TURNSTILE_SITE_KEY`は`preflight`が`cloudflare.production.env`から設定します。依存関係のHigh以上のadvisory、secret scan、format、lint、typecheck、Worker tests、React Doctor、knipを検査し、Dockerでclient/WorkerをビルドしてWrangler dry-runまで実行します。監査情報を取得できない場合も停止します。
 
 `mise run deploy`はpreflightをもう一度実行し、同じHEADを`git:<SHA>`のmessage付きでデプロイします。CIから本番をデプロイしません。成果物は`dist/client/`と`dist/worker/`に同時出力され、デプロイには生成した`dist/worker/wrangler.json`を使います。設定の正本は引き続き`wrangler.jsonc`です。`preflight`が失敗したら原因を修正して再実行し、検査を飛ばした直接の`wrangler deploy`は行わないでください。
 
@@ -128,7 +133,7 @@ smoke result:
 
 ## 接続規模に影響する変更時は容量を確認する
 
-`mise run capacity`は1000 page instance・5分保持の試験です。通常のデプロイのたびには実行しません。リアルタイム配信、DOの経路、接続上限、fallback、想定参加規模を変更した場合に、現状の試験条件が必要な規模を満たすか検討して実行します。
+通常の参加者は500人を想定しています。`mise run capacity`では1,000ページ分のWebSocket接続を5分間維持します。試験を行うのはアプリの完成時と、リアルタイム配信、DOの経路、接続上限、HTTPへの切り替え、想定参加規模を変更したときです。変更時は試験条件が必要な規模を満たすか確認してから実行します。
 
 1. `mise run cloudflare:dev`でlocal Workerを起動する。
 2. 別terminalで次を実行する。
@@ -210,6 +215,8 @@ reactionやpublic reachだけの停止はイベント停止ではありません
 - R2画像は容量上限に近づいた場合だけ削除を検討する。現在の景品に参照がないだけでは削除しない。画像ごとに最後に参照された時刻（景品の画像変更・削除または年次リセットの時刻）を記録で確認し、`/admin/api/recovery`の`pitrEarliestAt`がその時刻より後になってから、現在も参照されていないcontent-hashだけを削除する。最終参照時刻を証明できない画像は削除しない。
 
 ## 障害時は原因に応じて切り戻す
+
+抽選番号、景品、当選状態、アンケート、管理画面からの更新を優先します。WorkerやAccessに障害が起きても認証を迂回しないでください。短時間で復旧できる見込みがある場合だけ、切り戻しやPITRを行います。復旧が長引く場合やCloudflare全体に障害が起きた場合は、スタンプと公開リーチを止め、[紙の記録とオフライン投影](#回線障害時は紙の記録とオフライン投影に切り替える)で進行します。
 
 ### stamp / reachだけが異常なら演出を止める
 
