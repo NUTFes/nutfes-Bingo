@@ -1,6 +1,8 @@
 # Cloudflare本番運用
 
-この文書がproduction deploy、当日運用、rollback、年次引継ぎの正本です。完成後は原則freezeし、週次運用は行いません。
+本番へのデプロイ、イベント当日の運用、障害対応、年次引き継ぎの手順です。アプリの完成後は原則として変更を凍結し、年1回だけ起動・デプロイします。週次の運用は行いません。
+
+本番には団体のCloudflareアカウントと団体管理のドメインを使います。個人のアカウントにはデプロイしません。Durable Object、認証、バインディングを変更するときだけ、団体アカウント内に一時的な検証環境を作ります。
 
 ## 固定architecture
 
@@ -59,6 +61,8 @@ hostname、Access AUD、media origin、Turnstile sitekeyは`cloudflare.productio
 9. realtime、DO routing、socket cap、fallback、参加人数想定を変更した年だけ1000 socket試験を行う。
 10. 紙master log、番号表、景品当選/引渡し表と`offline/projector.html`をoffline端末へ保存し、回線を切って操作する。
 
+イベント前に本番と同等のリモート環境で[PITRによる復元と取り消し](#sqlite-do-pitr)を1回練習します。CLIの接続先を確認し、ダミーデータだけを使ってください。ローカルではPITRを実行できません。
+
 ### イベント2〜4週間前のdeploy
 
 `develop`のrelease対象をcommit/pushし、次だけを順番に実行します。
@@ -69,7 +73,7 @@ mise run deploy
 mise run smoke
 ```
 
-`preflight`は次をfail closedで検査します。
+本番ビルドに使う`VITE_SITE_URL`、`VITE_MEDIA_ORIGIN`、`VITE_TURNSTILE_SITE_KEY`は`preflight`が`cloudflare.production.env`から設定します。次の検査に失敗した場合はデプロイを中止します。
 
 - cleanな`develop` HEAD、upstream `origin/develop`、remoteとの完全一致。
 - organization account membership、named operator、Workers write。
@@ -191,6 +195,8 @@ reactionやpublic reachだけの停止はイベント停止ではありません
 - 翌年まで週次on-call、daily backup、quarterly GCを置かない。
 
 ## Incident対応
+
+抽選番号、景品、当選状態、アンケート、管理画面からの更新を優先します。WorkerやAccessに障害が起きても認証を迂回しないでください。短時間で復旧できる見込みがある場合だけ、切り戻しやPITRを行います。復旧が長引く場合やCloudflare全体に障害が起きた場合は、スタンプと公開リーチを止め、[紙の記録とオフライン投影](#offline-projector-fallback)で進行します。
 
 ### reaction / reach異常
 
